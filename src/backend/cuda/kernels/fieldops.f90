@@ -1058,4 +1058,47 @@ contains
     end do
   end subroutine add_gaussian_sources
 
+  attributes(global) subroutine slice_max_sum_kernel(max_f, sum_f, f, &
+                                                     i_slice, n_i_pad, n_j)
+    !! Reduces a single slice f(i_slice, :, :) (in the kernel's packed-pencil
+    !! indexing). Signed max/sum, no abs. One thread per (y, z) point.
+    implicit none
+    real(dp), device, intent(inout) :: max_f, sum_f
+    real(dp), device, intent(in), dimension(:, :, :) :: f
+    integer, value, intent(in) :: i_slice, n_i_pad, n_j
+    real(dp) :: val
+    integer :: i, b, b_i, b_j, ierr
+
+    i = threadIdx%x
+    b_i = blockIdx%x
+    b_j = blockIdx%y
+    b = b_i + (b_j - 1)*n_i_pad
+
+    if (i + (b_j - 1)*blockDim%x <= n_j) then
+      val = f(i, i_slice, b)
+      ierr = atomicadd(sum_f, val)
+      ierr = atomicmax(max_f, val)
+    end if
+  end subroutine slice_max_sum_kernel
+
+  attributes(global) subroutine x_slice_weighted_sum_kernel( &
+    sum_f, f, w, wz, i_slice, n_i_pad, n_j)
+    !! Weighted sum of the x slice f(:, i_slice, :) of a DIR_X field,
+    !! w(j)*wz(k) on the point of y index j and z index k. One thread per
+    !! (y, z) point; z is the fast-varying component of the group index.
+    implicit none
+    real(dp), device, intent(inout) :: sum_f
+    real(dp), device, intent(in), dimension(:, :, :) :: f
+    real(dp), device, intent(in), dimension(:) :: w, wz
+    integer, value, intent(in) :: i_slice, n_i_pad, n_j
+    integer :: i, j, b, ierr
+
+    i = threadIdx%x
+    j = i + (blockIdx%y - 1)*blockDim%x
+    b = blockIdx%x + (blockIdx%y - 1)*n_i_pad
+
+    if (j <= n_j) &
+      ierr = atomicadd(sum_f, w(j)*wz(blockIdx%x)*f(i, i_slice, b))
+  end subroutine x_slice_weighted_sum_kernel
+
 end module m_cuda_kernels_fieldops

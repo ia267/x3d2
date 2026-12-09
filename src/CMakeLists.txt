@@ -80,7 +80,15 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
     backend/cuda/tdsops.f90
   )
   list(APPEND BACKENDSRC
-    backend/cuda/backend.f90)
+    backend/cuda/backend.f90
+    backend/cuda/backend/boundary.f90
+    backend/cuda/backend/derivatives.f90
+    backend/cuda/backend/derived.f90
+    backend/cuda/backend/fieldops.f90
+    backend/cuda/backend/reductions.f90
+    backend/cuda/backend/reorder.f90
+    backend/cuda/backend/sources.f90
+    backend/cuda/backend/transport.f90)
 # OMP TGT specific
 elseif (${ENABLE_BACKEND} STREQUAL "OMP_TGT")
   list(APPEND POISSONSRC
