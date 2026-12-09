@@ -9,13 +9,14 @@ module m_cuda_ab_util
   !! atomics are compared against a relative tolerance instead.
   use cudafor
   use iso_fortran_env, only: int32, int64, output_unit
+  use ieee_arithmetic, only: ieee_is_nan
 
-  use m_common, only: dp
+  use m_common, only: dp, sp
 
   implicit none
 
   private
-  public :: fill_random, fill_int_random, compare, compare_int, &
+  public :: fill_random, fill_int_random, compare, compare_int, compare_sp, &
             ab_summary, ab_fail, ab_check
 
   integer :: n_cases = 0, n_fail = 0
@@ -91,9 +92,16 @@ contains
   end function ordered
 
   pure logical function same_bits(x, y)
+    !! Bitwise equality, except that any two NaNs match: IEEE 754 leaves
+    !! the sign of a NaN result unspecified, and nvfortran adds NaNs in
+    !! either operand order within one kernel, so the C++ port cannot be
+    !! held to the same NaN signs. A NaN where the other has a number
+    !! still differs.
     real(dp), intent(in) :: x, y
 
-    if (storage_size(x) == 64) then
+    if (ieee_is_nan(x) .and. ieee_is_nan(y)) then
+      same_bits = .true.
+    else if (storage_size(x) == 64) then
       same_bits = transfer(x, 0_int64) == transfer(y, 0_int64)
     else
       same_bits = transfer(x, 0_int32) == transfer(y, 0_int32)
@@ -165,6 +173,31 @@ contains
     ieee_same_class = (x == x .and. abs(x) <= huge(x)) .eqv. &
                       (y == y .and. abs(y) <= huge(y))
   end function ieee_same_class
+
+  subroutine compare_sp(name, ref_d, new_d, n)
+    !! Bitwise comparison of n single precision values, for the kernels
+    !! that convert their output to single precision in any build.
+    character(*), intent(in) :: name
+    real(sp), device, intent(in) :: ref_d(*), new_d(*)
+    integer, intent(in) :: n
+
+    real(sp), allocatable :: ref(:), new(:)
+    integer :: n_diff
+
+    allocate (ref(n), new(n))
+    ref = ref_d(1:n)
+    new = new_d(1:n)
+    n_cases = n_cases + 1
+    n_diff = count(transfer(ref, 0_int32, n) /= transfer(new, 0_int32, n))
+    if (n_diff == 0) then
+      write (output_unit, '(a, a, a, i0, a)') 'AB ', name, ': IDENTICAL (', &
+        n, ' values)'
+    else
+      write (output_unit, '(a, a, a, i0, a, i0, a)') 'AB ', name, ': ', &
+        n_diff, ' of ', n, ' values differ'
+      call ab_fail(name)
+    end if
+  end subroutine compare_sp
 
   subroutine compare_int(name, ref_d, new_d, n)
     character(*), intent(in) :: name

@@ -81,6 +81,26 @@ struct Pencil {
   }
 };
 
+// Views of a Fortran array of shape (n1, n2, *) with any n1, such as a
+// DIR_C field (nx_padded, ny_padded, nz_padded), indexed a(i, j, k) from 0.
+template <typename T>
+struct Array3In {
+  const T *p;
+  int n1, n2;
+  __device__ __forceinline__ T operator()(int i, int j, int k) const {
+    return load_ro(p + F3(i, j, k, n1, n2));
+  }
+};
+
+template <typename T>
+struct Array3 {
+  T *p;
+  int n1, n2;
+  __device__ __forceinline__ T &operator()(int i, int j, int k) const {
+    return p[F3(i, j, k, n1, n2)];
+  }
+};
+
 // Fortran modulo: the result has the sign of p.
 __host__ __device__ __forceinline__ int fortran_modulo(int a, int p) {
   int r = a % p;

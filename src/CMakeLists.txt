@@ -75,6 +75,7 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
     backend/cuda/kernels/elementwise.f90
     backend/cuda/kernels/distributed.f90
     backend/cuda/kernels/fieldops.f90
+    backend/cuda/kernels/reorder.cu
     backend/cuda/kernels/reorder.f90
     backend/cuda/kernels/spectral_processing.f90
     backend/cuda/kernels/thomas.f90

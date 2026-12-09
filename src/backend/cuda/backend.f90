@@ -58,12 +58,18 @@ module m_cuda_backend
                                      sgs_stress_from_gradients, &
                                      slice_max_sum_kernel, &
                                      x_slice_weighted_sum_kernel
-  use m_cuda_kernels_reorder, only: reorder_x2y, reorder_x2z, reorder_y2x, &
-                                    reorder_y2z, reorder_z2x, reorder_z2y, &
-                                    reorder_c2x, reorder_x2c, &
-                                    pack_x2c_dp, pack_x2c_sp, &
-                                    pack_c_dp, pack_c_sp, &
-                                    sum_yintox, sum_zintox
+  use m_cuda_kernels_reorder, only: x3d2_cuda_reorder_x2y, &
+                                    x3d2_cuda_reorder_x2z, &
+                                    x3d2_cuda_reorder_y2x, &
+                                    x3d2_cuda_reorder_y2z, &
+                                    x3d2_cuda_reorder_z2x, &
+                                    x3d2_cuda_reorder_z2y, &
+                                    x3d2_cuda_reorder_c2x, &
+                                    x3d2_cuda_reorder_x2c, &
+                                    x3d2_cuda_pack_x2c_wp, &
+                                    x3d2_cuda_pack_x2c_sp, &
+                                    x3d2_cuda_pack_c_wp, x3d2_cuda_pack_c_sp, &
+                                    x3d2_cuda_sum_yintox, x3d2_cuda_sum_zintox
   use m_logger, only: abort_run, str
   use m_cuda_errors, only: check_cuda
 
@@ -611,10 +617,9 @@ contains
     integer, intent(in) :: dims(3)
     logical, intent(in) :: to_sp
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d, out_dp
-    real(sp), device, pointer, dimension(:, :, :) :: out_sp
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d, out_dp
+    real(sp), device, pointer, contiguous, dimension(:, :, :) :: out_sp
     class(field_t), pointer :: f_c
-    type(dim3) :: blocks, threads
     integer :: dims_padded(3), ierr
 
     dims_padded = self%allocator%get_padded_dims(DIR_C)
@@ -631,16 +636,12 @@ contains
     f_c => null()
     if (f%dir == DIR_X) then
       call resolve_field_t(f_d, f)
-      blocks = dim3((dims(1) + SZ - 1)/SZ, (dims(2) + SZ - 1)/SZ, dims(3))
-      ! The kernels stride over the SZ x SZ tile by blockDim, so a short
-      ! block is enough; 32 x 32 exceeds the register budget per block.
-      threads = dim3(min(SZ, 32), min(SZ, 8), 1)
       if (to_sp) then
-        call pack_x2c_sp<<<blocks, threads>>>(out_sp, f_d, dims(1), & !&
-                                              dims(2), dims_padded(3))
+        ierr = x3d2_cuda_pack_x2c_sp(out_sp, f_d, size(f_d, 2), dims(1), &
+                                     dims(2), dims(3), dims_padded(3))
       else
-        call pack_x2c_dp<<<blocks, threads>>>(out_dp, f_d, dims(1), & !&
-                                              dims(2), dims_padded(3))
+        ierr = x3d2_cuda_pack_x2c_wp(out_dp, f_d, size(f_d, 2), dims(1), &
+                                     dims(2), dims(3), dims_padded(3))
       end if
     else
       if (f%dir == DIR_C) then
@@ -651,16 +652,14 @@ contains
         call resolve_field_t(f_d, f_c)
       end if
 
-      blocks = dim3((dims(1) + SZ - 1)/SZ, dims(2), dims(3))
-      threads = dim3(SZ, 1, 1)
       if (to_sp) then
-        call pack_c_sp<<<blocks, threads>>>(out_sp, f_d, dims(1), dims(2)) !&
+        ierr = x3d2_cuda_pack_c_sp(out_sp, f_d, size(f_d, 1), size(f_d, 2), &
+                                   dims(1), dims(2), dims(3))
       else
-        call pack_c_dp<<<blocks, threads>>>(out_dp, f_d, dims(1), dims(2)) !&
+        ierr = x3d2_cuda_pack_c_wp(out_dp, f_d, size(f_d, 1), size(f_d, 2), &
+                                   dims(1), dims(2), dims(3))
       end if
     end if
-
-    ierr = cudaGetLastError()
     call check_cuda(ierr, "export_field_to_device: kernel launch")
 
     ! Complete the pack before a consumer on another stream reads it.
