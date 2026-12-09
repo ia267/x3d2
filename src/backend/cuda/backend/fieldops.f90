@@ -11,17 +11,14 @@ contains
     class(field_t), intent(inout) :: dst
     class(field_t), intent(in) :: src
 
-    real(dp), device, pointer, dimension(:, :, :) :: dst_d, src_d
-    type(dim3) :: blocks, threads
-    integer :: n
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: dst_d, src_d
 
     call resolve_field_t(dst_d, dst)
     call resolve_field_t(src_d, src)
 
-    n = size(src_d, dim=2)
-    blocks = dim3(size(src_d, dim=3), 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call copy<<<blocks, threads>>>(n, dst_d, src_d) !&
+    call check_cuda(x3d2_cuda_copy(size(src_d, 2), dst_d, size(dst_d, 2), &
+                                   src_d, size(src_d, 2), size(src_d, 3)), &
+                    'veccopy_cuda: kernel launch')
 
   end subroutine veccopy_cuda
 
@@ -34,17 +31,14 @@ contains
     real(dp), intent(in) :: b
     class(field_t), intent(inout) :: y
 
-    real(dp), device, pointer, dimension(:, :, :) :: x_d, y_d
-    type(dim3) :: blocks, threads
-    integer :: nx
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: x_d, y_d
 
     call resolve_field_t(x_d, x)
     call resolve_field_t(y_d, y)
 
-    nx = size(x_d, dim=2)
-    blocks = dim3(size(x_d, dim=3), 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call axpby<<<blocks, threads>>>(nx, a, x_d, b, y_d) !&
+    call check_cuda(x3d2_cuda_axpby(size(x_d, 2), a, x_d, size(x_d, 2), b, &
+                                    y_d, size(y_d, 2), size(x_d, 3)), &
+                    'vecadd_cuda: kernel launch')
 
   end subroutine vecadd_cuda
 
@@ -55,17 +49,14 @@ contains
     class(cuda_backend_t) :: self
     class(field_t), intent(inout) :: y
     class(field_t), intent(in) :: x
-    real(dp), device, pointer, dimension(:, :, :) :: x_d, y_d
-    type(dim3) :: blocks, threads
-    integer :: n
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: x_d, y_d
 
     call resolve_field_t(x_d, x)
     call resolve_field_t(y_d, y)
 
-    n = size(y_d, dim=2)
-    blocks = dim3(size(y_d, dim=3), 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call pwmul<<<blocks, threads>>>(y_d, x_d, n) !&
+    call check_cuda(x3d2_cuda_pwmul(y_d, size(y_d, 2), x_d, size(x_d, 2), &
+                                    size(y_d, 2), size(y_d, 3)), &
+                    'vecmult_cuda: kernel launch')
 
   end subroutine vecmult_cuda
 
@@ -76,16 +67,13 @@ contains
     class(field_t), intent(in) :: f
     real(dp), intent(in) :: a
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d
-    type(dim3) :: blocks, threads
-    integer :: n
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
 
     call resolve_field_t(f_d, f)
 
-    n = size(f_d, dim=2)
-    blocks = dim3(size(f_d, dim=3), 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call field_scale<<<blocks, threads>>>(f_d, a, n) !&
+    call check_cuda(x3d2_cuda_field_scale(f_d, size(f_d, 2), a, &
+                                          size(f_d, 2), size(f_d, 3)), &
+                    'field_scale_cuda: kernel launch')
 
   end subroutine field_scale_cuda
 
@@ -96,16 +84,13 @@ contains
     class(field_t), intent(in) :: f
     real(dp), intent(in) :: a
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d
-    type(dim3) :: blocks, threads
-    integer :: n
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
 
     call resolve_field_t(f_d, f)
 
-    n = size(f_d, dim=2)
-    blocks = dim3(size(f_d, dim=3), 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call field_shift<<<blocks, threads>>>(f_d, a, n) !&
+    call check_cuda(x3d2_cuda_field_shift(f_d, size(f_d, 2), a, &
+                                          size(f_d, 2), size(f_d, 3)), &
+                    'field_shift_cuda: kernel launch')
 
   end subroutine field_shift_cuda
 

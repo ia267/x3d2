@@ -50,6 +50,37 @@ __host__ __device__ __forceinline__ ptrdiff_t F3(int i, int j, int k, int n1,
   return i + (ptrdiff_t)n1 * (j + (ptrdiff_t)n2 * k);
 }
 
+// Read-only loads through the non-coherent cache, as __restrict__ const
+// pointer parameters would get. Overloaded per element type so the views
+// below stay generic; add an overload when a view of a new type is needed.
+__device__ __forceinline__ double load_ro(const double *p) { return __ldg(p); }
+__device__ __forceinline__ float load_ro(const float *p) { return __ldg(p); }
+
+// Views of a Fortran pencil array of shape (SZ, n2, *), indexed a(i, j, b)
+// from 0: lane i, position j along the pencil, pencil group b. Pass them to
+// kernels by value. PencilIn is read-only and loads with load_ro: a view
+// holding a plain pointer would lose the read-only loads and, on some loops,
+// make nvcc version the loop for aliasing. Checked on sm_80: an axpby kernel
+// taking views compiles to the same SASS as the one taking __restrict__
+// pointers and the F3 helper, and runs equally fast.
+template <typename T>
+struct PencilIn {
+  const T *p;
+  int n2;
+  __device__ __forceinline__ T operator()(int i, int j, int b) const {
+    return load_ro(p + F3(i, j, b, SZ, n2));
+  }
+};
+
+template <typename T>
+struct Pencil {
+  T *p;
+  int n2;
+  __device__ __forceinline__ T &operator()(int i, int j, int b) const {
+    return p[F3(i, j, b, SZ, n2)];
+  }
+};
+
 // Fortran modulo: the result has the sign of p.
 __host__ __device__ __forceinline__ int fortran_modulo(int a, int p) {
   int r = a % p;

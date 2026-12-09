@@ -27,8 +27,12 @@ module m_cuda_backend
   use m_cuda_sendrecv, only: sendrecv_fields, sendrecv_3fields
   use m_cuda_tdsops, only: cuda_tdsops_t
   use m_cuda_kernels_dist, only: transeq_3fused_dist, transeq_3fused_subs
-  use m_cuda_kernels_fieldops, only: axpby, buffer_copy, field_scale, &
-                                     field_shift, scalar_product, &
+  use m_cuda_kernels_elementwise, only: x3d2_cuda_copy, x3d2_cuda_axpby, &
+                                        x3d2_cuda_pwmul, &
+                                        x3d2_cuda_buffer_copy, &
+                                        x3d2_cuda_field_scale, &
+                                        x3d2_cuda_field_shift
+  use m_cuda_kernels_fieldops, only: scalar_product, &
                                      stretch_correct_add, &
                                      vector_norm_squared, labelled_sums, &
                                      labelled_axpy, sample_points, &
@@ -47,7 +51,7 @@ module m_cuda_backend
                                      field_add_y_face_from_field, &
                                      field_set_x_face_from_plane, &
                                      field_set_y_face_from_plane, &
-                                     pwmul, volume_integral, &
+                                     volume_integral, &
                                      vorticity_from_gradients, &
                                      qcriterion_from_gradients, &
                                      smagorinsky_from_gradients, &

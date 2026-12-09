@@ -285,13 +285,13 @@ contains
     real(dp), device, dimension(:, :, :), intent(in) :: u_dev
     integer, intent(in) :: n
 
-    type(dim3) :: blocks, threads
-    integer :: n_halo = 4
+    integer, parameter :: n_halo = 4
 
-    blocks = dim3(size(u_dev, dim=3), 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call buffer_copy<<<blocks, threads>>>(u_send_s_dev, u_send_e_dev, & !&
-                                          u_dev, n, n_halo)
+    call check_cuda(x3d2_cuda_buffer_copy(u_send_s_dev, u_send_e_dev, &
+                                          size(u_send_s_dev, 2), u_dev, &
+                                          size(u_dev, 2), n, n_halo, &
+                                          size(u_dev, 3)), &
+                    'copy_into_buffers: kernel launch')
 
   end subroutine copy_into_buffers
 

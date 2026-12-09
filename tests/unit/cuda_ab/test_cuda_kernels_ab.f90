@@ -8,12 +8,15 @@ program test_cuda_kernels_ab
   use m_common, only: dp
   use m_cuda_common, only: SZ, x3d2_cuda_sz, x3d2_cuda_real_bytes
   use m_cuda_ab_util, only: ab_check, ab_summary
+  use m_cuda_ab_elementwise, only: ab_elementwise
 
   implicit none
 
   call ab_check('build constants: SZ', x3d2_cuda_sz() == SZ)
   call ab_check('build constants: real bytes', &
                 x3d2_cuda_real_bytes() == storage_size(1._dp)/8)
+
+  call ab_elementwise()
 
   call ab_summary()
 
