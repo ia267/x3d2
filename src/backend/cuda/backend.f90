@@ -20,7 +20,7 @@ module m_cuda_backend
   use m_tdsops, only: dirps_t, tdsops_t
 
   use m_cuda_allocator, only: cuda_allocator_t, cuda_field_t
-  use m_cuda_common, only: SZ
+  use m_cuda_common, only: SZ, x3d2_cuda_sz, x3d2_cuda_real_bytes
   use m_cuda_exec_dist, only: exec_dist_transeq_3fused, exec_dist_tds_compact
   use m_cuda_exec_thom, only: exec_thom_tds_compact
   use m_cuda_poisson_fft, only: create_cuda_poisson_fft
@@ -60,7 +60,7 @@ module m_cuda_backend
                                     pack_x2c_dp, pack_x2c_sp, &
                                     pack_c_dp, pack_c_sp, &
                                     sum_yintox, sum_zintox
-  use m_logger, only: abort_run
+  use m_logger, only: abort_run, str
   use m_cuda_errors, only: check_cuda
 
   implicit none
@@ -476,6 +476,18 @@ contains
     type(cuda_backend_t) :: backend
 
     integer :: n_groups
+
+    ! The C++ kernels are compiled separately from the Fortran: make sure
+    ! they agree on the pencil width and the working precision.
+    if (x3d2_cuda_sz() /= SZ) then
+      call abort_run('CUDA kernels were built with SZ = ' &
+                     //str(int(x3d2_cuda_sz()))//', the backend uses SZ = ' &
+                     //str(SZ))
+    end if
+    if (x3d2_cuda_real_bytes() /= storage_size(1._dp)/8) then
+      call abort_run('CUDA kernels and backend were built with different &
+                     &precisions (SINGLE_PREC)')
+    end if
 
     call backend%base_init()
 

@@ -1,0 +1,20 @@
+program test_cuda_kernels_ab
+  !! Per-kernel A/B harness: runs each legacy CUDA Fortran kernel (copied
+  !! into legacy/ as m_legacy_cuda_*) and its CUDA C++ port on the same
+  !! device inputs and compares the outputs. See m_cuda_ab_util for the
+  !! comparison rules.
+  use cudafor
+
+  use m_common, only: dp
+  use m_cuda_common, only: SZ, x3d2_cuda_sz, x3d2_cuda_real_bytes
+  use m_cuda_ab_util, only: ab_check, ab_summary
+
+  implicit none
+
+  call ab_check('build constants: SZ', x3d2_cuda_sz() == SZ)
+  call ab_check('build constants: real bytes', &
+                x3d2_cuda_real_bytes() == storage_size(1._dp)/8)
+
+  call ab_summary()
+
+end program test_cuda_kernels_ab

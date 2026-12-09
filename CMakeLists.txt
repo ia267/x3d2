@@ -127,6 +127,49 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
   if(NOT BACKEND_ARCH MATCHES "^cc[0-9]+$")
     message(FATAL_ERROR "For Nvidia GPU, BACKEND_ARCH must be specified as ccXX")
   endif()
+
+  # The GPU kernels are CUDA C++ (backend/cuda/kernels/*.cu), built by the
+  # nvcc of the NVHPC install whose nvfortran builds the host code.
+  if(CMAKE_VERSION VERSION_LESS 3.18)
+    message(FATAL_ERROR "The CUDA backend needs CMake 3.18 or newer")
+  endif()
+  string(REGEX REPLACE "^cc" "" X3D2_CUDA_ARCH "${BACKEND_ARCH}")
+  set(CMAKE_CUDA_ARCHITECTURES ${X3D2_CUDA_ARCH})
+  set(CMAKE_CUDA_STANDARD 17)
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+  set(CMAKE_CUDA_FLAGS_RELEASE "-O3")
+  if(NOT DEFINED CMAKE_CUDA_HOST_COMPILER AND NOT DEFINED ENV{CUDAHOSTCXX})
+    set(CMAKE_CUDA_HOST_COMPILER "${CMAKE_CXX_COMPILER}")
+  endif()
+  # nvfortran links the programs and, with -cuda, the shared cudart of the
+  # toolkit selected below, which is the one nvcc compiles against. CMake must
+  # not add its own: nvfortran's device link (nvlink) also rejects any object
+  # after the cudadevrt that CMake would add with it.
+  set(CMAKE_CUDA_RUNTIME_LIBRARY None)
+  enable_language(CUDA)
+
+  # One CUDA runtime per process: nvfortran must target the toolkit of nvcc.
+  # Left to itself it picks the toolkit matching the driver, or its own
+  # fallback, which need not be the nvcc one.
+  string(REGEX MATCH "^[0-9]+[.][0-9]+" X3D2_NVCC_VERSION
+         "${CMAKE_CUDA_COMPILER_VERSION}")
+  if("${BACKEND_CUDA_VERSION}" STREQUAL "")
+    set(NVHPC_GPU_FLAG "${NVHPC_GPU_FLAG},cuda${X3D2_NVCC_VERSION}")
+  elseif(NOT BACKEND_CUDA_VERSION VERSION_EQUAL X3D2_NVCC_VERSION)
+    message(FATAL_ERROR
+      "BACKEND_CUDA_VERSION=${BACKEND_CUDA_VERSION} differs from the CUDA "
+      "${X3D2_NVCC_VERSION} of nvcc (${CMAKE_CUDA_COMPILER}); use the nvcc of "
+      "that toolkit, e.g. -DCMAKE_CUDA_COMPILER=<NVHPC>/cuda/${BACKEND_CUDA_VERSION}/bin/nvcc")
+  endif()
+
+  option(X3D2_CUDA_NOFMA
+    "Turn off FMA contraction in device code (nvfortran and nvcc)" OFF)
+  if(X3D2_CUDA_NOFMA)
+    set(NVHPC_GPU_FLAG "${NVHPC_GPU_FLAG},nofma")
+    string(APPEND CMAKE_CUDA_FLAGS " --fmad=false")
+  endif()
+  option(X3D2_CUDA_AB_TESTS
+    "Build the A/B harness comparing the legacy CUDA Fortran kernels with the C++ ports" OFF)
 elseif (${ENABLE_BACKEND} STREQUAL "OMP_TGT")
   # Classic ifort has no device offload; ifx (IntelLLVM) does, see below.
   if(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel")

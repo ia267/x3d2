@@ -70,6 +70,7 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
     backend/cuda/errors.f90
     backend/cuda/exec_dist.f90
     backend/cuda/exec_thom.f90
+    backend/cuda/kernels/common.cu
     backend/cuda/kernels/distributed.f90
     backend/cuda/kernels/fieldops.f90
     backend/cuda/kernels/reorder.f90
