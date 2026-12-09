@@ -138,8 +138,57 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
   set(CMAKE_CUDA_STANDARD 17)
   set(CMAKE_CUDA_STANDARD_REQUIRED ON)
   set(CMAKE_CUDA_FLAGS_RELEASE "-O3")
+  # At -O0 (the Fortran Debug flags) nvfortran contracts nothing into FMAs,
+  # while nvcc still does: turn contraction off to keep Debug results those
+  # of the CUDA Fortran kernels. Release contracts on both sides.
+  set(CMAKE_CUDA_FLAGS_DEBUG "-g --fmad=false")
+  # nvfortran compiles CUDA Fortran device code with single precision
+  # denormals flushed to zero in every build type (-g -O0 included); nvcc
+  # keeps them unless told otherwise. Match it so the C++ kernels give the
+  # results of the kernels they replace. Double precision never flushes.
+  string(APPEND CMAKE_CUDA_FLAGS " --ftz=true")
+  # nvcc's host compiler is the C++ compiler, not the first g++ on PATH (an
+  # NVHPC module can put its own, newer GCC there). It must be in the cache:
+  # CMake's CUDA compiler check, run by enable_language, reads it from there.
   if(NOT DEFINED CMAKE_CUDA_HOST_COMPILER AND NOT DEFINED ENV{CUDAHOSTCXX})
-    set(CMAKE_CUDA_HOST_COMPILER "${CMAKE_CXX_COMPILER}")
+    set(CMAKE_CUDA_HOST_COMPILER "${CMAKE_CXX_COMPILER}" CACHE FILEPATH
+        "Host compiler for nvcc")
+  endif()
+  # nvcc comes from a CUDA toolkit bundled with the NVHPC install of
+  # nvfortran: BACKEND_CUDA_VERSION when set, else the newest bundled one.
+  # NVHPC's compilers/bin/nvcc is not used: it picks the toolkit from the
+  # installed driver and, given a driver newer than every bundled toolkit,
+  # falls back to an older one (CUDA 11.8 for NVHPC 25.3 on a CUDA 13
+  # driver), which cannot parse current glibc headers.
+  if(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
+    find_program(X3D2_NVFORTRAN nvfortran)
+    if(X3D2_NVFORTRAN)
+      get_filename_component(_nvhpc_root "${X3D2_NVFORTRAN}" REALPATH)
+      get_filename_component(_nvhpc_root "${_nvhpc_root}" DIRECTORY)
+      get_filename_component(_nvhpc_root "${_nvhpc_root}/../.." ABSOLUTE)
+      file(GLOB _nvhpc_nvccs "${_nvhpc_root}/cuda/*/bin/nvcc")
+      set(_nvcc "")
+      set(_nvcc_version "0")
+      foreach(_candidate IN LISTS _nvhpc_nvccs)
+        string(REGEX MATCH "/cuda/([0-9]+[.][0-9]+)/bin/nvcc$" _m
+               "${_candidate}")
+        if(NOT _m)
+          continue()
+        endif()
+        set(_v "${CMAKE_MATCH_1}")
+        if("${BACKEND_CUDA_VERSION}" STREQUAL "")
+          if(_v VERSION_GREATER _nvcc_version)
+            set(_nvcc "${_candidate}")
+            set(_nvcc_version "${_v}")
+          endif()
+        elseif(_v VERSION_EQUAL BACKEND_CUDA_VERSION)
+          set(_nvcc "${_candidate}")
+        endif()
+      endforeach()
+      if(_nvcc)
+        set(CMAKE_CUDA_COMPILER "${_nvcc}" CACHE FILEPATH "CUDA compiler")
+      endif()
+    endif()
   endif()
   # nvfortran links the programs and, with -cuda, the shared cudart of the
   # toolkit selected below, which is the one nvcc compiles against. CMake must
