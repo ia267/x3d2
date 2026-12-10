@@ -1,0 +1,78 @@
+module m_cuda_kernels_reductions
+  !! Interfaces to the CUDA C++ reduction kernels (reductions.cu).
+  !! Fields are (SZ, f_n2, *) device arrays; n is the line length, n_j the
+  !! number of lines per group and n_i (n_i_pad) the number of groups (in
+  !! the padded layout). Results go to device scalars that the caller
+  !! initialises. Each launcher returns the launch status.
+  use iso_c_binding, only: c_int
+
+  use m_common, only: dp
+
+  implicit none
+
+  interface
+    integer(c_int) function x3d2_cuda_scalar_product(s, x, y, f_n2, n, n_i, &
+                                                     n_i_pad, n_j) &
+      bind(c, name='x3d2_cuda_scalar_product')
+      import :: c_int, dp
+      real(dp), device, intent(inout) :: s
+      real(dp), device, intent(in) :: x(*), y(*)
+      integer(c_int), value :: f_n2, n, n_i, n_i_pad, n_j
+    end function x3d2_cuda_scalar_product
+
+    integer(c_int) function x3d2_cuda_vector_norm_squared( &
+      s, a, b, c, f_n2, n, n_i, n_i_pad, n_j) &
+      bind(c, name='x3d2_cuda_vector_norm_squared')
+      import :: c_int, dp
+      real(dp), device, intent(inout) :: s
+      real(dp), device, intent(in) :: a(*), b(*), c(*)
+      integer(c_int), value :: f_n2, n, n_i, n_i_pad, n_j
+    end function x3d2_cuda_vector_norm_squared
+
+    integer(c_int) function x3d2_cuda_field_max_sum( &
+      max_f, sum_f, f, f_n2, n, n_i, n_i_pad, n_j) &
+      bind(c, name='x3d2_cuda_field_max_sum')
+      import :: c_int, dp
+      real(dp), device, intent(inout) :: max_f, sum_f
+      real(dp), device, intent(in) :: f(*)
+      integer(c_int), value :: f_n2, n, n_i, n_i_pad, n_j
+    end function x3d2_cuda_field_max_sum
+
+    integer(c_int) function x3d2_cuda_volume_integral(s, f, f_n2, n, n_i, &
+                                                      n_i_pad, n_j) &
+      bind(c, name='x3d2_cuda_volume_integral')
+      import :: c_int, dp
+      real(dp), device, intent(inout) :: s
+      real(dp), device, intent(in) :: f(*)
+      integer(c_int), value :: f_n2, n, n_i, n_i_pad, n_j
+    end function x3d2_cuda_volume_integral
+
+    integer(c_int) function x3d2_cuda_slice_max_sum( &
+      max_f, sum_f, f, f_n2, i_slice, n_i, n_i_pad, n_j) &
+      bind(c, name='x3d2_cuda_slice_max_sum')
+      import :: c_int, dp
+      real(dp), device, intent(inout) :: max_f, sum_f
+      real(dp), device, intent(in) :: f(*)
+      integer(c_int), value :: f_n2, i_slice, n_i, n_i_pad, n_j
+    end function x3d2_cuda_slice_max_sum
+
+    integer(c_int) function x3d2_cuda_x_slice_weighted_sum( &
+      sum_f, f, f_n2, w, wz, i_slice, n_i, n_i_pad, n_j) &
+      bind(c, name='x3d2_cuda_x_slice_weighted_sum')
+      import :: c_int, dp
+      real(dp), device, intent(inout) :: sum_f
+      real(dp), device, intent(in) :: f(*), w(*), wz(*)
+      integer(c_int), value :: f_n2, i_slice, n_i, n_i_pad, n_j
+    end function x3d2_cuda_x_slice_weighted_sum
+
+    integer(c_int) function x3d2_cuda_field_plane_sums( &
+      sums, partial, f, f_n2, nx, ny, nz) &
+      bind(c, name='x3d2_cuda_field_plane_sums')
+      import :: c_int, dp
+      real(dp), device, intent(out) :: sums(*), partial(*)
+      real(dp), device, intent(in) :: f(*)
+      integer(c_int), value :: f_n2, nx, ny, nz
+    end function x3d2_cuda_field_plane_sums
+  end interface
+
+end module m_cuda_kernels_reductions

@@ -11,10 +11,9 @@ contains
     class(cuda_backend_t) :: self
     class(field_t), intent(in) :: x, y
 
-    real(dp), device, pointer, dimension(:, :, :) :: x_d, y_d
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: x_d, y_d
     real(dp), device, allocatable :: sum_d
     integer :: dims(3), dims_padded(3), n, n_i, n_i_pad, n_j, ierr
-    type(dim3) :: blocks, threads
 
     if ((x%data_loc == NULL_LOC) .or. (y%data_loc == NULL_LOC)) then
       call abort_run("You must set the data_loc before calling scalar product")
@@ -42,10 +41,9 @@ contains
       call abort_run('scalar_product_cuda does not support DIR_C fields!')
     end if
 
-    blocks = dim3(n_i, (n_j - 1)/SZ + 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call scalar_product<<<blocks, threads>>>(sum_d, x_d, y_d, & !&
-                                             n, n_i_pad, n_j)
+    call check_cuda(x3d2_cuda_scalar_product(sum_d, x_d, y_d, size(x_d, 2), &
+                                             n, n_i, n_i_pad, n_j), &
+                    'scalar_product_cuda: kernel launch')
 
     s = sum_d
 
@@ -62,11 +60,10 @@ contains
     class(cuda_backend_t) :: self
     class(field_t), intent(in) :: a, b, c
 
-    real(dp), device, pointer, dimension(:, :, :) :: a_d, b_d, c_d
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: a_d, b_d, c_d
     real(dp), device, allocatable :: norm_squared_d
     real(dp) :: local_sum
     integer :: dims(3), dims_padded(3), ierr
-    type(dim3) :: blocks, threads
 
     if (a%data_loc == NULL_LOC .or. b%data_loc == NULL_LOC .or. &
         c%data_loc == NULL_LOC) then
@@ -88,10 +85,10 @@ contains
     dims = self%mesh%get_dims(a%data_loc)
     dims_padded = self%allocator%get_padded_dims(DIR_C)
 
-    blocks = dim3(dims(3), (dims(2) - 1)/SZ + 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call vector_norm_squared<<<blocks, threads>>>( & !&
-      norm_squared_d, a_d, b_d, c_d, dims(1), dims_padded(3), dims(2))
+    call check_cuda(x3d2_cuda_vector_norm_squared( &
+                    norm_squared_d, a_d, b_d, c_d, size(a_d, 2), dims(1), &
+                    dims(3), dims_padded(3), dims(2)), &
+                    'vector_norm_squared_cuda: kernel launch')
 
     local_sum = norm_squared_d
     call MPI_Allreduce(local_sum, norm_squared, 1, MPI_X3D2_DP, MPI_SUM, &
@@ -109,10 +106,9 @@ contains
     class(field_t), intent(in) :: f
     integer, optional, intent(in) :: enforced_data_loc
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable :: max_d, sum_d
     integer :: data_loc, dims(3), dims_padded(3), n, n_i, n_i_pad, n_j, ierr
-    type(dim3) :: blocks, threads
 
     if (f%data_loc == NULL_LOC .and. (.not. present(enforced_data_loc))) then
       call abort_run('The input field to cuda::field_max_mean does not have a &
@@ -144,10 +140,9 @@ contains
       call abort_run('field_max_mean does not support DIR_C fields!')
     end if
 
-    blocks = dim3(n_i, (n_j - 1)/SZ + 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call field_max_sum<<<blocks, threads>>>(max_d, sum_d, f_d, & !&
-                                            n, n_i_pad, n_j)
+    call check_cuda(x3d2_cuda_field_max_sum(max_d, sum_d, f_d, size(f_d, 2), &
+                                            n, n_i, n_i_pad, n_j), &
+                    'field_max_mean_cuda: kernel launch')
 
     ! rank-local values, copy them first from device to host
     max_val = max_d
@@ -172,10 +167,9 @@ contains
     integer, intent(in) :: i_slice
     integer, optional, intent(in) :: enforced_data_loc
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable :: max_d, sum_d
     integer :: data_loc, dims(3), dims_padded(3), n, n_i, n_i_pad, n_j
-    type(dim3) :: blocks, threads
 
     if (f%data_loc == NULL_LOC .and. (.not. present(enforced_data_loc))) then
       call abort_run('The input field to cuda::slice_max_sum does not have a &
@@ -210,10 +204,9 @@ contains
     allocate (max_d, sum_d)
     max_d = -huge(1._dp); sum_d = 0._dp
 
-    blocks = dim3(n_i, (n_j - 1)/SZ + 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call slice_max_sum_kernel<<<blocks, threads>>>(max_d, sum_d, f_d, & !&
-                                                   i_slice, n_i_pad, n_j)
+    call check_cuda(x3d2_cuda_slice_max_sum(max_d, sum_d, f_d, size(f_d, 2), &
+                                            i_slice, n_i, n_i_pad, n_j), &
+                    'slice_max_sum_cuda: kernel launch')
 
     ! Rank-local values; caller is responsible for MPI_Allreduce.
     max_val = max_d
@@ -232,10 +225,9 @@ contains
     real(dp), intent(in) :: y_weights(:)
     real(dp), optional, intent(in) :: z_weights(:)
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable :: sum_d, w_d(:), wz_d(:)
     integer :: dims(3), dims_padded(3)
-    type(dim3) :: blocks, threads
 
     if (f%dir /= DIR_X) &
       call abort_run('x_slice_weighted_sum: only supported for DIR_X fields.')
@@ -256,10 +248,10 @@ contains
     w_d = y_weights
     wz_d = z_weight_line(z_weights, dims(3))
 
-    blocks = dim3(dims(3), (dims(2) - 1)/SZ + 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call x_slice_weighted_sum_kernel<<<blocks, threads>>>( & !&
-      sum_d, f_d, w_d, wz_d, i_slice, dims_padded(3), dims(2))
+    call check_cuda(x3d2_cuda_x_slice_weighted_sum( &
+                    sum_d, f_d, size(f_d, 2), w_d, wz_d, i_slice, dims(3), &
+                    dims_padded(3), dims(2)), &
+                    'x_slice_weighted_sum_cuda: kernel launch')
 
     ! Rank-local value; caller is responsible for MPI_Allreduce.
     sum_val = sum_d
@@ -273,10 +265,9 @@ contains
     class(cuda_backend_t) :: self
     class(field_t), intent(in) :: f
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable :: integral_d
     integer :: dims(3), dims_padded(3), ierr
-    type(dim3) :: blocks, threads
 
     if (f%data_loc == NULL_LOC) then
       call abort_run('You must set the data_loc before calling volume &
@@ -294,10 +285,10 @@ contains
     dims = self%mesh%get_dims(f%data_loc)
     dims_padded = self%allocator%get_padded_dims(DIR_C)
 
-    blocks = dim3(dims(3), (dims(2) - 1)/SZ + 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call volume_integral<<<blocks, threads>>>(integral_d, f_d, & !&
-                                              dims(1), dims_padded(3), dims(2))
+    call check_cuda(x3d2_cuda_volume_integral(integral_d, f_d, size(f_d, 2), &
+                                              dims(1), dims(3), &
+                                              dims_padded(3), dims(2)), &
+                    'field_volume_integral_cuda: kernel launch')
 
     s = integral_d
 
@@ -314,9 +305,8 @@ contains
     real(dp), intent(out) :: sums(:)
     class(field_t), intent(in) :: f
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable :: partial_d(:, :), sums_d(:)
-    type(dim3) :: blocks, threads
     integer :: dims(3)
 
     if (f%dir /= DIR_X) &
@@ -333,14 +323,10 @@ contains
 
     ! Sum along x for every (y, z) line, then over z for every y, each in a
     ! fixed order so the result is reproducible.
-    blocks = dim3((dims(2) - 1)/SZ + 1, dims(3), 1)
-    threads = dim3(SZ, 1, 1)
-    call field_plane_partial_sums<<<blocks, threads>>>( &          !&
-      partial_d, f_d, dims(1), dims(2), dims(3))
-    blocks = dim3((dims(2) - 1)/64 + 1, 1, 1)
-    threads = dim3(64, 1, 1)
-    call field_plane_sums_reduce<<<blocks, threads>>>( &           !&
-      sums_d, partial_d, dims(2), dims(3))
+    call check_cuda(x3d2_cuda_field_plane_sums(sums_d, partial_d, f_d, &
+                                               size(f_d, 2), dims(1), &
+                                               dims(2), dims(3)), &
+                    'field_plane_sums_cuda: kernel launch')
 
     sums(1:dims(2)) = sums_d
     deallocate (partial_d, sums_d)

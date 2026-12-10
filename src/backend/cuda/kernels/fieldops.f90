@@ -137,57 +137,6 @@ contains
     end do
   end subroutine sgs_stress_from_gradients
 
-  attributes(global) subroutine scalar_product(s, x, y, n, n_i_pad, n_j)
-    implicit none
-
-    real(dp), device, intent(inout) :: s
-    real(dp), device, intent(in), dimension(:, :, :) :: x, y
-    integer, value, intent(in) :: n, n_i_pad, n_j
-
-    real(dp) :: s_pncl !! pencil sum
-    integer :: i, j, b, b_i, b_j, ierr
-
-    i = threadIdx%x
-    b_i = blockIdx%x
-    b_j = blockIdx%y
-
-    b = b_i + (b_j - 1)*n_i_pad
-    s_pncl = 0._dp
-    if (i + (b_j - 1)*blockDim%x <= n_j) then
-      do j = 1, n
-        s_pncl = s_pncl + x(i, j, b)*y(i, j, b)
-      end do
-    end if
-    ierr = atomicadd(s, s_pncl)
-
-  end subroutine scalar_product
-
-  attributes(global) subroutine vector_norm_squared(s, a, b, c, &
-                                                    n, n_i_pad, n_j)
-    implicit none
-
-    real(dp), device, intent(inout) :: s
-    real(dp), device, intent(in), dimension(:, :, :) :: a, b, c
-    integer, value, intent(in) :: n, n_i_pad, n_j
-
-    real(dp) :: pencil_sum
-    integer :: i, j, pencil, block_i, block_j, ierr
-
-    i = threadIdx%x
-    block_i = blockIdx%x
-    block_j = blockIdx%y
-    pencil = block_i + (block_j - 1)*n_i_pad
-
-    pencil_sum = 0._dp
-    if (i + (block_j - 1)*blockDim%x <= n_j) then
-      do j = 1, n
-        pencil_sum = pencil_sum + a(i, j, pencil)**2 + &
-                     b(i, j, pencil)**2 + c(i, j, pencil)**2
-      end do
-    end if
-    ierr = atomicadd(s, pencil_sum)
-  end subroutine vector_norm_squared
-
   attributes(global) subroutine labelled_sums(s, g, label, a, b, c, &
                                               n_label, n, n_i_pad, n_j)
     !! s(1:3, l) += sums of g*a, g*b and g*c over the points labelled l;
@@ -270,35 +219,6 @@ contains
     end do
   end subroutine labelled_axpy
 
-  attributes(global) subroutine field_max_sum(max_f, sum_f, f, n, n_i_pad, n_j)
-    implicit none
-
-    real(dp), device, intent(inout) :: max_f, sum_f
-    real(dp), device, intent(in), dimension(:, :, :) :: f
-    integer, value, intent(in) :: n, n_i_pad, n_j
-
-    real(dp) :: max_pncl, sum_pncl, val
-    integer :: i, j, b, b_i, b_j, ierr
-
-    i = threadIdx%x
-    b_i = blockIdx%x
-    b_j = blockIdx%y
-
-    b = b_i + (b_j - 1)*n_i_pad
-    max_pncl = 0._dp
-    sum_pncl = 0._dp
-    if (i + (b_j - 1)*blockDim%x <= n_j) then
-      do j = 1, n
-        val = abs(f(i, j, b))
-        sum_pncl = sum_pncl + val
-        max_pncl = max(max_pncl, val)
-      end do
-    end if
-    ierr = atomicadd(sum_f, sum_pncl)
-    ierr = atomicmax(max_f, max_pncl)
-
-  end subroutine field_max_sum
-
   attributes(global) subroutine field_set_y_face( &
     f, c_start, c_end, set_start, set_end, flow_rate_diff, nx, ny, nz)
   !! Set domain Y_FACE boundary values.
@@ -359,56 +279,6 @@ contains
     end if
 
   end subroutine field_set_z_face
-  attributes(global) subroutine field_plane_partial_sums( &
-    partial, f, nx, ny, nz)
-  !! First pass of field_plane_sums: partial(j, z) is the sum over x of
-  !! y index j at z. Launch with threads = dim3(SZ, 1, 1) and
-  !! blocks = dim3(n_y_blocks, nz, 1).
-    implicit none
-
-    real(dp), device, intent(out), dimension(:, :) :: partial
-    real(dp), device, intent(in), dimension(:, :, :) :: f
-    integer, value, intent(in) :: nx, ny, nz
-
-    integer :: i, j, k, b
-    real(dp) :: line_sum
-
-    i = threadIdx%x
-    j = i + (blockIdx%x - 1)*SZ
-    if (j > ny) return
-
-    ! DIR_X groups are ordered z fastest: b = (y_block - 1)*nz + z
-    b = (blockIdx%x - 1)*nz + blockIdx%y
-    line_sum = 0._dp
-    do k = 1, nx
-      line_sum = line_sum + f(i, k, b)
-    end do
-    partial(j, blockIdx%y) = line_sum
-
-  end subroutine field_plane_partial_sums
-
-  attributes(global) subroutine field_plane_sums_reduce(sums, partial, ny, nz)
-  !! Second pass of field_plane_sums: sums(j) = sum over z of partial(j, z),
-  !! in a fixed order. Launch with one thread per y index.
-    implicit none
-
-    real(dp), device, intent(out), dimension(:) :: sums
-    real(dp), device, intent(in), dimension(:, :) :: partial
-    integer, value, intent(in) :: ny, nz
-
-    integer :: j, z
-    real(dp) :: plane_sum
-
-    j = threadIdx%x + (blockIdx%x - 1)*blockDim%x
-    if (j > ny) return
-
-    plane_sum = 0._dp
-    do z = 1, nz
-      plane_sum = plane_sum + partial(j, z)
-    end do
-    sums(j) = plane_sum
-
-  end subroutine field_plane_sums_reduce
 
   attributes(global) subroutine field_set_y_plane(f, c, i_in_block, &
                                                   group_offset, nx)
@@ -791,31 +661,6 @@ contains
     end if
   end subroutine field_add_y_face_from_field
 
-  attributes(global) subroutine volume_integral(s, f, n, n_i_pad, n_j)
-    implicit none
-
-    real(dp), device, intent(inout) :: s
-    real(dp), device, intent(in), dimension(:, :, :) :: f
-    integer, value, intent(in) :: n, n_i_pad, n_j
-
-    real(dp) :: s_pncl !! pencil sum
-    integer :: i, j, b, b_i, b_j, ierr
-
-    i = threadIdx%x
-    b_i = blockIdx%x
-    b_j = blockIdx%y
-
-    b = b_i + (b_j - 1)*n_i_pad
-    s_pncl = 0._dp
-    if (i + (b_j - 1)*blockDim%x <= n_j) then
-      do j = 1, n
-        s_pncl = s_pncl + f(i, j, b)
-      end do
-    end if
-    ierr = atomicadd(s, s_pncl)
-
-  end subroutine volume_integral
-
   attributes(global) subroutine sample_points( &
     vals, points, a, b, c, n_points, dx, dy, dz, nx, ny, nz, gx, gy, gz, &
     ox, oy, oz, px, py, pz, n_i_pad &
@@ -947,48 +792,5 @@ contains
       end do
     end do
   end subroutine add_gaussian_sources
-
-  attributes(global) subroutine slice_max_sum_kernel(max_f, sum_f, f, &
-                                                     i_slice, n_i_pad, n_j)
-    !! Reduces a single slice f(i_slice, :, :) (in the kernel's packed-pencil
-    !! indexing). Signed max/sum, no abs. One thread per (y, z) point.
-    implicit none
-    real(dp), device, intent(inout) :: max_f, sum_f
-    real(dp), device, intent(in), dimension(:, :, :) :: f
-    integer, value, intent(in) :: i_slice, n_i_pad, n_j
-    real(dp) :: val
-    integer :: i, b, b_i, b_j, ierr
-
-    i = threadIdx%x
-    b_i = blockIdx%x
-    b_j = blockIdx%y
-    b = b_i + (b_j - 1)*n_i_pad
-
-    if (i + (b_j - 1)*blockDim%x <= n_j) then
-      val = f(i, i_slice, b)
-      ierr = atomicadd(sum_f, val)
-      ierr = atomicmax(max_f, val)
-    end if
-  end subroutine slice_max_sum_kernel
-
-  attributes(global) subroutine x_slice_weighted_sum_kernel( &
-    sum_f, f, w, wz, i_slice, n_i_pad, n_j)
-    !! Weighted sum of the x slice f(:, i_slice, :) of a DIR_X field,
-    !! w(j)*wz(k) on the point of y index j and z index k. One thread per
-    !! (y, z) point; z is the fast-varying component of the group index.
-    implicit none
-    real(dp), device, intent(inout) :: sum_f
-    real(dp), device, intent(in), dimension(:, :, :) :: f
-    real(dp), device, intent(in), dimension(:) :: w, wz
-    integer, value, intent(in) :: i_slice, n_i_pad, n_j
-    integer :: i, j, b, ierr
-
-    i = threadIdx%x
-    j = i + (blockIdx%y - 1)*blockDim%x
-    b = blockIdx%x + (blockIdx%y - 1)*n_i_pad
-
-    if (j <= n_j) &
-      ierr = atomicadd(sum_f, w(j)*wz(blockIdx%x)*f(i, i_slice, b))
-  end subroutine x_slice_weighted_sum_kernel
 
 end module m_cuda_kernels_fieldops

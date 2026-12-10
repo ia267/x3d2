@@ -10,6 +10,7 @@ program test_cuda_kernels_ab
   use m_cuda_ab_util, only: ab_check, ab_summary
   use m_cuda_ab_elementwise, only: ab_elementwise
   use m_cuda_ab_reorder, only: ab_reorder
+  use m_cuda_ab_reductions, only: ab_reductions
 
   implicit none
 
@@ -19,6 +20,7 @@ program test_cuda_kernels_ab
 
   call ab_elementwise()
   call ab_reorder()
+  call ab_reductions()
 
   call ab_summary()
 

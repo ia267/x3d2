@@ -32,32 +32,31 @@ module m_cuda_backend
                                         x3d2_cuda_buffer_copy, &
                                         x3d2_cuda_field_scale, &
                                         x3d2_cuda_field_shift
-  use m_cuda_kernels_fieldops, only: scalar_product, &
-                                     stretch_correct_add, &
-                                     vector_norm_squared, labelled_sums, &
+  use m_cuda_kernels_fieldops, only: stretch_correct_add, labelled_sums, &
                                      labelled_axpy, sample_points, &
-                                     add_gaussian_sources, &
-                                     field_max_sum, field_set_y_face, &
-                                     field_set_z_face, &
-                                     field_set_x_face, field_set_y_plane, &
+                                     add_gaussian_sources, field_set_y_face, &
+                                     field_set_z_face, field_set_x_face, &
+                                     field_set_y_plane, &
                                      field_set_abl_wall_stress, &
                                      field_get_x_band, field_blend_x_band, &
                                      field_set_x_face_from_field, &
                                      field_set_y_face_from_field, &
                                      add_scalar_x_face, &
                                      field_add_x_face_from_field, &
-                                     field_plane_partial_sums, &
-                                     field_plane_sums_reduce, &
                                      field_add_y_face_from_field, &
                                      field_set_x_face_from_plane, &
                                      field_set_y_face_from_plane, &
-                                     volume_integral, &
                                      vorticity_from_gradients, &
                                      qcriterion_from_gradients, &
                                      smagorinsky_from_gradients, &
-                                     sgs_stress_from_gradients, &
-                                     slice_max_sum_kernel, &
-                                     x_slice_weighted_sum_kernel
+                                     sgs_stress_from_gradients
+  use m_cuda_kernels_reductions, only: x3d2_cuda_scalar_product, &
+                                       x3d2_cuda_vector_norm_squared, &
+                                       x3d2_cuda_field_max_sum, &
+                                       x3d2_cuda_volume_integral, &
+                                       x3d2_cuda_slice_max_sum, &
+                                       x3d2_cuda_x_slice_weighted_sum, &
+                                       x3d2_cuda_field_plane_sums
   use m_cuda_kernels_reorder, only: x3d2_cuda_reorder_x2y, &
                                     x3d2_cuda_reorder_x2z, &
                                     x3d2_cuda_reorder_y2x, &
