@@ -141,7 +141,9 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
   # At -O0 (the Fortran Debug flags) nvfortran contracts nothing into FMAs,
   # while nvcc still does: turn contraction off to keep Debug results those
   # of the CUDA Fortran kernels. Release contracts on both sides.
-  set(CMAKE_CUDA_FLAGS_DEBUG "-g --fmad=false")
+  # X3D2_NO_FMAD tells the kernels' explicit FMAs (fmadd in common.cuh) to
+  # follow suit.
+  set(CMAKE_CUDA_FLAGS_DEBUG "-g --fmad=false -DX3D2_NO_FMAD")
   # nvfortran compiles CUDA Fortran device code with single precision
   # denormals flushed to zero in every build type (-g -O0 included); nvcc
   # keeps them unless told otherwise. Match it so the C++ kernels give the
@@ -215,7 +217,7 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
     "Turn off FMA contraction in device code (nvfortran and nvcc)" OFF)
   if(X3D2_CUDA_NOFMA)
     set(NVHPC_GPU_FLAG "${NVHPC_GPU_FLAG},nofma")
-    string(APPEND CMAKE_CUDA_FLAGS " --fmad=false")
+    string(APPEND CMAKE_CUDA_FLAGS " --fmad=false -DX3D2_NO_FMAD")
   endif()
   option(X3D2_CUDA_AB_TESTS
     "Build the A/B harness comparing the legacy CUDA Fortran kernels with the C++ ports" OFF)

@@ -32,20 +32,23 @@ module m_cuda_backend
                                         x3d2_cuda_buffer_copy, &
                                         x3d2_cuda_field_scale, &
                                         x3d2_cuda_field_shift
+  use m_cuda_kernels_boundary, only: x3d2_cuda_field_set_y_face, &
+                                     x3d2_cuda_field_set_y_face_from_field, &
+                                     x3d2_cuda_field_set_y_face_from_plane, &
+                                     x3d2_cuda_field_add_y_face_from_field, &
+                                     x3d2_cuda_field_set_y_plane, &
+                                     x3d2_cuda_field_set_abl_wall_stress, &
+                                     x3d2_cuda_field_set_z_face, &
+                                     x3d2_cuda_field_set_x_face, &
+                                     x3d2_cuda_field_set_x_face_from_field, &
+                                     x3d2_cuda_field_set_x_face_from_plane, &
+                                     x3d2_cuda_add_scalar_x_face, &
+                                     x3d2_cuda_field_add_x_face_from_field, &
+                                     x3d2_cuda_field_get_x_band, &
+                                     x3d2_cuda_field_blend_x_band
   use m_cuda_kernels_fieldops, only: stretch_correct_add, labelled_sums, &
                                      labelled_axpy, sample_points, &
-                                     add_gaussian_sources, field_set_y_face, &
-                                     field_set_z_face, field_set_x_face, &
-                                     field_set_y_plane, &
-                                     field_set_abl_wall_stress, &
-                                     field_get_x_band, field_blend_x_band, &
-                                     field_set_x_face_from_field, &
-                                     field_set_y_face_from_field, &
-                                     add_scalar_x_face, &
-                                     field_add_x_face_from_field, &
-                                     field_add_y_face_from_field, &
-                                     field_set_x_face_from_plane, &
-                                     field_set_y_face_from_plane, &
+                                     add_gaussian_sources, &
                                      vorticity_from_gradients, &
                                      qcriterion_from_gradients, &
                                      smagorinsky_from_gradients, &

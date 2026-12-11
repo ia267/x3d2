@@ -15,8 +15,7 @@ contains
     integer, optional, intent(in) :: bc_start, bc_end
     real(dp), optional, intent(in) :: flow_rate_diff
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d
-    type(dim3) :: blocks, threads
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
     integer :: dims(3), dims_padded(3)
     integer :: bc_s, bc_e
     real(dp) :: flow_rate_diff_val
@@ -44,11 +43,11 @@ contains
 
     select case (face)
     case (X_FACE)
-      blocks = dim3((SZ - 1)/64 + 1, ((dims(2) - 1)/SZ + 1)*dims(3), 1)
-      threads = dim3(64, 1, 1)
-      call field_set_x_face<<<blocks, threads>>>( &              !&
-          f_d, c_start, c_end, bc_s, bc_e, flow_rate_diff_val, &
-          dims(1), dims(2), dims(3))
+      call check_cuda(x3d2_cuda_field_set_x_face( &
+                      f_d, size(f_d, 2), c_start, c_end, &
+                      flag(bc_s == BC_DIRICHLET), flag(bc_e == BC_DIRICHLET), &
+                      flow_rate_diff_val, dims(1), dims(2), dims(3)), &
+                      'field_set_face_cuda: X_FACE launch')
 
     case (Y_FACE)
       ! Only Dirichlet faces carry a prescribed value; a non-Dirichlet face
@@ -56,22 +55,20 @@ contains
       ! free-slip lid). Both default to Dirichlet, preserving the historical
       ! behaviour of writing both faces.
       dims_padded = self%allocator%get_padded_dims(DIR_C)
-      blocks = dim3((dims(1) - 1)/64 + 1, dims(3), 1)
-      threads = dim3(64, 1, 1)
-      call field_set_y_face<<<blocks, threads>>>( &              !&
-          f_d, c_start, c_end, bc_s == BC_DIRICHLET, &
-          bc_e == BC_DIRICHLET, flow_rate_diff_val, &
-          dims(1), dims(2), dims_padded(3))
+      call check_cuda(x3d2_cuda_field_set_y_face( &
+                      f_d, size(f_d, 2), c_start, c_end, &
+                      flag(bc_s == BC_DIRICHLET), flag(bc_e == BC_DIRICHLET), &
+                      dims(1), dims(2), dims(3), dims_padded(3)), &
+                      'field_set_face_cuda: Y_FACE launch')
 
     case (Z_FACE)
       ! z is decomposed: only the ranks holding a global z face set it
       call self%z_face_owned(bc_start, bc_end, set_start, set_end)
       dims_padded = self%allocator%get_padded_dims(DIR_C)
-      blocks = dim3((dims(1) - 1)/64 + 1, (dims(2) - 1)/SZ + 1, 1)
-      threads = dim3(64, 1, 1)
-      call field_set_z_face<<<blocks, threads>>>( &              !&
-          f_d, c_start, c_end, set_start, set_end, &
-          dims(1), dims(2), dims(3), dims_padded(3))
+      call check_cuda(x3d2_cuda_field_set_z_face( &
+                      f_d, size(f_d, 2), c_start, c_end, flag(set_start), &
+                      flag(set_end), dims(1), dims(2), dims(3), &
+                      dims_padded(3)), 'field_set_face_cuda: Z_FACE launch')
 
     case default
       call abort_run('face is undefined.')
@@ -88,9 +85,8 @@ contains
     real(dp), intent(in) :: c
     integer, intent(in) :: plane
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d
-    type(dim3) :: blocks, threads
-    integer :: dims(3), y_block, i_in_block, group_offset
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
+    integer :: dims(3)
 
     if (f%dir /= DIR_X) &
       call abort_run('field_set_y_plane is only supported for DIR_X fields.')
@@ -102,15 +98,9 @@ contains
     if (plane < 1 .or. plane > dims(2)) &
       call abort_run('field_set_y_plane: plane outside the domain.')
 
-    ! CUDA DIR_X ordering: group = nz*(y_block - 1) + z.
-    y_block = (plane - 1)/SZ + 1
-    i_in_block = mod(plane - 1, SZ) + 1
-    group_offset = dims(3)*(y_block - 1)
-
-    blocks = dim3((dims(1) - 1)/64 + 1, dims(3), 1)
-    threads = dim3(64, 1, 1)
-    call field_set_y_plane<<<blocks, threads>>>( &                !&
-        f_d, c, i_in_block, group_offset, dims(1))
+    call check_cuda(x3d2_cuda_field_set_y_plane(f_d, size(f_d, 2), c, plane, &
+                                                dims(1), dims(3)), &
+                    'field_set_y_plane_cuda: kernel launch')
 
   end subroutine field_set_y_plane_cuda
 
@@ -124,10 +114,9 @@ contains
     class(field_t), intent(in) :: u, w
     integer, intent(in) :: sample_plane, stress_plane, component
     real(dp), intent(in) :: sample_weight, drag_coeff
-    real(dp), device, pointer, dimension(:, :, :) :: stress_d, u_d, w_d
-    type(dim3) :: blocks, threads
-    integer :: dims(3), upper_plane, sample_i, upper_i, stress_i
-    integer :: sample_offset, upper_offset, stress_offset
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: stress_d, &
+                                                                 u_d, w_d
+    integer :: dims(3), upper_plane
 
     if (stress%dir /= DIR_X .or. u%dir /= DIR_X .or. w%dir /= DIR_X) &
       call abort_run('ABL wall stress requires DIR_X fields.')
@@ -145,18 +134,11 @@ contains
     call resolve_field_t(stress_d, stress)
     call resolve_field_t(u_d, u)
     call resolve_field_t(w_d, w)
-    sample_i = mod(sample_plane - 1, SZ) + 1
-    upper_i = mod(upper_plane - 1, SZ) + 1
-    stress_i = mod(stress_plane - 1, SZ) + 1
-    sample_offset = dims(3)*((sample_plane - 1)/SZ)
-    upper_offset = dims(3)*((upper_plane - 1)/SZ)
-    stress_offset = dims(3)*((stress_plane - 1)/SZ)
-    blocks = dim3((dims(1) - 1)/64 + 1, dims(3), 1)
-    threads = dim3(64, 1, 1)
-    call field_set_abl_wall_stress<<<blocks, threads>>>( &      !&
-      stress_d, u_d, w_d, drag_coeff, sample_weight, sample_i, upper_i, &
-      stress_i, sample_offset, upper_offset, stress_offset, dims(1), &
-      component)
+    call check_cuda(x3d2_cuda_field_set_abl_wall_stress( &
+                    stress_d, size(stress_d, 2), u_d, size(u_d, 2), w_d, &
+                    size(w_d, 2), drag_coeff, sample_weight, sample_plane, &
+                    upper_plane, stress_plane, dims(1), dims(3), component), &
+                    'field_set_abl_wall_stress_cuda: kernel launch')
   end subroutine field_set_abl_wall_stress_cuda
 
   module subroutine field_shift_blend_x_band_cuda( &
@@ -172,11 +154,10 @@ contains
     real(dp), intent(in) :: lambda(:)
     integer, intent(in) :: i_start, i_offset, nshift
     integer, intent(in) :: z_plane_rank(:)
-    real(dp), device, pointer, dimension(:, :, :) :: f_d
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable :: band_d(:, :, :), shifted_d(:, :, :)
     real(dp), device, allocatable :: lambda_d(:)
     integer, allocatable :: requests(:)
-    type(dim3) :: blocks, threads
     integer :: dims(3), nband, nz, z_offset, rank, k, kg, k_src, k_dst
     integer :: n_plane, n_req, ierr
 
@@ -195,10 +176,10 @@ contains
     allocate (lambda_d(nband))
     lambda_d = lambda
 
-    threads = dim3(32, 1, 1)
-    blocks = dim3((nband - 1)/32 + 1, dims(2), dims(3))
-    call field_get_x_band<<<blocks, threads>>>( &      !&
-      band_d, f_d, i_start, dims(3))
+    call check_cuda(x3d2_cuda_field_get_x_band(band_d, f_d, size(f_d, 2), &
+                                               i_start, nband, dims(2), &
+                                               dims(3)), &
+                    'field_shift_blend_x_band_cuda: band gather')
 
     do k = 1, dims(3)
       k_src = shifted_z_source(z_offset + k, nshift, nz)
@@ -236,8 +217,11 @@ contains
       call abort_run('Shifted x band blend needs MPI for a decomposed z.')
 #endif
 
-    call field_blend_x_band<<<blocks, threads>>>( &      !&
-      f_d, shifted_d, lambda_d, i_start + i_offset, dims(3))
+    call check_cuda(x3d2_cuda_field_blend_x_band(f_d, size(f_d, 2), &
+                                                 shifted_d, lambda_d, &
+                                                 i_start + i_offset, nband, &
+                                                 dims(2), dims(3)), &
+                    'field_shift_blend_x_band_cuda: blend')
 
     ! Keep the buffers alive until the blend has read them
     ierr = cudaDeviceSynchronize()
@@ -261,8 +245,7 @@ contains
     integer, optional, intent(in) :: bc_start, bc_end
     real(dp), optional, intent(in) :: flow_rate_diff
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d, f_start_d
-    type(dim3) :: blocks, threads
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d, f_start_d
     integer :: dims(3)
     integer :: bc_s, bc_e
     real(dp) :: flow_rate_diff_val
@@ -291,23 +274,22 @@ contains
 
     select case (face)
     case (X_FACE)
-      ! Same launch shape as field_set_x_face - one thread per (i, b)
-      ! in the inlet plane, padded out to 64 threads per block.
-      blocks = dim3((SZ - 1)/64 + 1, ((dims(2) - 1)/SZ + 1)*dims(3), 1)
-      threads = dim3(64, 1, 1)
-      call field_set_x_face_from_field<<<blocks, threads>>>( &      !&
-          f_d, f_start_d, c_end, bc_s, bc_e, flow_rate_diff_val, &
-          dims(1), dims(2), dims(3))
+      call check_cuda(x3d2_cuda_field_set_x_face_from_field( &
+                      f_d, size(f_d, 2), f_start_d, size(f_start_d, 2), &
+                      c_end, flag(bc_s == BC_DIRICHLET), &
+                      flag(bc_e == BC_DIRICHLET), flow_rate_diff_val, &
+                      dims(1), dims(2), dims(3)), &
+                      'field_set_face_from_field_cuda: X_FACE launch')
 
     case (Y_FACE)
       if (bc_s /= BC_DIRICHLET .or. bc_e /= BC_DIRICHLET) then
         call abort_run( &
           'field_set_face_from_field: Y_FACE only supports BC_DIRICHLET.')
       end if
-      blocks = dim3((dims(1) - 1)/64 + 1, dims(3), 1)
-      threads = dim3(64, 1, 1)
-      call field_set_y_face_from_field<<<blocks, threads>>>( &      !&
-          f_d, f_start_d, dims(1), dims(2), dims(3))
+      call check_cuda(x3d2_cuda_field_set_y_face_from_field( &
+                      f_d, size(f_d, 2), f_start_d, size(f_start_d, 2), &
+                      dims(1), dims(2), dims(3)), &
+                      'field_set_face_from_field_cuda: Y_FACE launch')
 
     case (Z_FACE)
       call abort_run('field_set_face_from_field: Z_FACE is not yet supported.')
@@ -330,9 +312,8 @@ contains
     real(dp), dimension(:, :), optional, intent(in) :: data_end
     integer, intent(in) :: face
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable, dimension(:, :) :: p_start_d, p_end_d
-    type(dim3) :: blocks, threads
     integer :: dims(3), apply_end
 
     if (f%dir /= DIR_X) &
@@ -366,10 +347,10 @@ contains
           call abort_run('set_field_face_data: X_FACE planes must be &
                          &(ny, nz).')
       end if
-      blocks = dim3((SZ - 1)/64 + 1, ((dims(2) - 1)/SZ + 1)*dims(3), 1)
-      threads = dim3(64, 1, 1)
-      call field_set_x_face_from_plane<<<blocks, threads>>>( &      !&
-          f_d, p_start_d, p_end_d, apply_end, dims(1), dims(2), dims(3))
+      call check_cuda(x3d2_cuda_field_set_x_face_from_plane( &
+                      f_d, size(f_d, 2), p_start_d, p_end_d, apply_end, &
+                      dims(1), dims(2), dims(3)), &
+                      'set_field_face_data_cuda: X_FACE launch')
 
     case (Y_FACE)
       if (size(data_start, 1) /= dims(1) .or. size(data_start, 2) /= dims(3)) &
@@ -379,10 +360,10 @@ contains
           call abort_run('set_field_face_data: Y_FACE planes must be &
                          &(nx, nz).')
       end if
-      blocks = dim3((dims(1) - 1)/64 + 1, dims(3), 1)
-      threads = dim3(64, 1, 1)
-      call field_set_y_face_from_plane<<<blocks, threads>>>( &      !&
-          f_d, p_start_d, p_end_d, apply_end, dims(1), dims(2), dims(3))
+      call check_cuda(x3d2_cuda_field_set_y_face_from_plane( &
+                      f_d, size(f_d, 2), p_start_d, p_end_d, apply_end, &
+                      dims(1), dims(2), dims(3)), &
+                      'set_field_face_data_cuda: Y_FACE launch')
 
     case default
       call abort_run('set_field_face_data: only X_FACE and Y_FACE supported.')
@@ -401,8 +382,7 @@ contains
     real(dp), intent(in) :: c
     logical, intent(in) :: at_end
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d
-    type(dim3) :: blocks, threads
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
     integer :: dims(3), i_plane
 
     if (f%dir /= DIR_X) &
@@ -420,11 +400,9 @@ contains
       i_plane = 1         ! global x = 1  (inlet)
     end if
 
-    ! Same launch shape as field_set_x_face - one thread per (i, b).
-    blocks = dim3((SZ - 1)/64 + 1, ((dims(2) - 1)/SZ + 1)*dims(3), 1)
-    threads = dim3(64, 1, 1)
-    call add_scalar_x_face<<<blocks, threads>>>( &      !&
-        f_d, c, i_plane, dims(1), dims(2), dims(3))
+    call check_cuda(x3d2_cuda_add_scalar_x_face(f_d, size(f_d, 2), c, &
+                                                i_plane, dims(2), dims(3)), &
+                    'field_add_const_x_face_cuda: kernel launch')
 
   end subroutine field_add_const_x_face_cuda
 
@@ -437,8 +415,7 @@ contains
     class(field_t), intent(in) :: g
     integer, intent(in) :: face, bc_start, bc_end
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_d, g_d
-    type(dim3) :: blocks, threads
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d, g_d
     integer :: dims(3)
     logical :: set_start, set_end
 
@@ -455,22 +432,30 @@ contains
     call resolve_field_t(g_d, g)
 
     dims = self%mesh%get_dims(f%data_loc)
-    threads = dim3(64, 1, 1)
 
     select case (face)
     case (X_FACE)
-      blocks = dim3((SZ - 1)/64 + 1, ((dims(2) - 1)/SZ + 1)*dims(3), 1)
-      call field_add_x_face_from_field<<<blocks, threads>>>( &      !&
-          f_d, g_d, set_start, set_end, dims(1), dims(2), dims(3))
+      call check_cuda(x3d2_cuda_field_add_x_face_from_field( &
+                      f_d, size(f_d, 2), g_d, size(g_d, 2), flag(set_start), &
+                      flag(set_end), dims(1), dims(2), dims(3)), &
+                      'field_add_face_from_field_cuda: X_FACE launch')
     case (Y_FACE)
-      blocks = dim3((dims(1) - 1)/64 + 1, dims(3), 1)
-      call field_add_y_face_from_field<<<blocks, threads>>>( &      !&
-          f_d, g_d, set_start, set_end, dims(1), dims(2), dims(3))
+      call check_cuda(x3d2_cuda_field_add_y_face_from_field( &
+                      f_d, size(f_d, 2), g_d, size(g_d, 2), flag(set_start), &
+                      flag(set_end), dims(1), dims(2), dims(3)), &
+                      'field_add_face_from_field_cuda: Y_FACE launch')
     case default
       call abort_run('field_add_face_from_field: only X_FACE and Y_FACE &
                      &supported.')
     end select
 
   end subroutine field_add_face_from_field_cuda
+
+  pure integer function flag(set)
+    !! A logical as the 0 or 1 the C++ launchers take
+    logical, intent(in) :: set
+
+    flag = merge(1, 0, set)
+  end function flag
 
 end submodule s_cuda_backend_boundary

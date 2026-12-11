@@ -71,6 +71,8 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
     backend/cuda/exec_dist.f90
     backend/cuda/exec_thom.f90
     backend/cuda/kernels/common.cu
+    backend/cuda/kernels/boundary.cu
+    backend/cuda/kernels/boundary.f90
     backend/cuda/kernels/elementwise.cu
     backend/cuda/kernels/elementwise.f90
     backend/cuda/kernels/distributed.f90

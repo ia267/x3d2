@@ -140,6 +140,18 @@ __device__ __forceinline__ float atomic_max_real(float *addr, float val) {
   return __uint_as_float(old);
 }
 
+// a*b + c as nvfortran contracts it: one FMA, or with contraction off
+// (Debug and X3D2_CUDA_NOFMA builds) a rounded multiply and add. For the
+// expressions where nvcc, left to itself, fuses a different product than
+// nvfortran whichever way the source is written.
+__device__ __forceinline__ real_t fmadd(real_t a, real_t b, real_t c) {
+#ifdef X3D2_NO_FMAD
+  return a * b + c;
+#else
+  return fma(a, b, c);
+#endif
+}
+
 // Grid sizes: ceil(n/d) for the launch formulas of the Fortran call sites.
 __host__ __forceinline__ unsigned int ceil_div(int n, int d) {
   return (unsigned int)((n - 1) / d + 1);
