@@ -51,8 +51,10 @@ module m_cuda_backend
                                     x3d2_cuda_qcriterion_from_gradients, &
                                     x3d2_cuda_smagorinsky_from_gradients, &
                                     x3d2_cuda_sgs_stress_from_gradients
-  use m_cuda_kernels_fieldops, only: labelled_sums, labelled_axpy, &
-                                     sample_points, add_gaussian_sources
+  use m_cuda_kernels_sources, only: x3d2_cuda_labelled_sums, &
+                                    x3d2_cuda_labelled_axpy, &
+                                    x3d2_cuda_sample_points, &
+                                    x3d2_cuda_add_gaussian_sources
   use m_cuda_kernels_reductions, only: x3d2_cuda_scalar_product, &
                                        x3d2_cuda_vector_norm_squared, &
                                        x3d2_cuda_field_max_sum, &

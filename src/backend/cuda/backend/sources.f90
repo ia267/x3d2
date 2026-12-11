@@ -12,11 +12,10 @@ contains
     real(dp), intent(out) :: sums(:, :)
     class(field_t), intent(in) :: g, label, a, b, c
 
-    real(dp), device, pointer, dimension(:, :, :) :: g_d, label_d, a_d, &
-                                                     b_d, c_d
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: &
+      g_d, label_d, a_d, b_d, c_d
     real(dp), device, allocatable :: sums_d(:, :)
     integer :: dims(3), dims_padded(3)
-    type(dim3) :: blocks, threads
 
     call check_labelled_fields(g, label, a, b, c)
 
@@ -31,11 +30,10 @@ contains
     dims = self%mesh%get_dims(g%data_loc)
     dims_padded = self%allocator%get_padded_dims(DIR_C)
 
-    blocks = dim3(dims(3), (dims(2) - 1)/SZ + 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call labelled_sums<<<blocks, threads>>>( & !&
-      sums_d, g_d, label_d, a_d, b_d, c_d, size(sums, 2), &
-      dims(1), dims_padded(3), dims(2))
+    call check_cuda(x3d2_cuda_labelled_sums( &
+                    sums_d, g_d, label_d, a_d, b_d, c_d, size(g_d, 2), &
+                    size(sums, 2), dims(1), dims(3), dims_padded(3), &
+                    dims(2)), 'field_labelled_sums_cuda: kernel launch')
 
     sums = sums_d
 
@@ -50,11 +48,10 @@ contains
     class(field_t), intent(in) :: g, label
     class(field_t), intent(inout) :: a, b, c
 
-    real(dp), device, pointer, dimension(:, :, :) :: g_d, label_d, a_d, &
-                                                     b_d, c_d
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: &
+      g_d, label_d, a_d, b_d, c_d
     real(dp), device, allocatable :: coeffs_d(:, :)
     integer :: dims(3), dims_padded(3)
-    type(dim3) :: blocks, threads
 
     call check_labelled_fields(g, label, a, b, c)
 
@@ -68,11 +65,10 @@ contains
     dims = self%mesh%get_dims(g%data_loc)
     dims_padded = self%allocator%get_padded_dims(DIR_C)
 
-    blocks = dim3(dims(3), (dims(2) - 1)/SZ + 1, 1)
-    threads = dim3(SZ, 1, 1)
-    call labelled_axpy<<<blocks, threads>>>( & !&
-      coeffs_d, g_d, label_d, a_d, b_d, c_d, size(coeffs, 2), &
-      dims(1), dims_padded(3), dims(2))
+    call check_cuda(x3d2_cuda_labelled_axpy( &
+                    coeffs_d, g_d, label_d, a_d, b_d, c_d, size(g_d, 2), &
+                    size(coeffs, 2), dims(1), dims(3), dims_padded(3), &
+                    dims(2)), 'field_labelled_axpy_cuda: kernel launch')
 
   end subroutine field_labelled_axpy_cuda
 
@@ -85,11 +81,10 @@ contains
     real(dp), intent(in) :: points(:, :)
     class(field_t), intent(in) :: a, b, c
 
-    real(dp), device, pointer, dimension(:, :, :) :: a_d, b_d, c_d
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: a_d, b_d, c_d
     real(dp), device, allocatable :: vals_d(:, :), points_d(:, :)
     integer :: dims(3), gdims(3), offset(3), dims_padded(3), n
     real(dp) :: d(3)
-    type(dim3) :: blocks, threads
 
     call check_point_fields(a, b, c)
 
@@ -109,14 +104,11 @@ contains
     offset = self%mesh%par%n_offset
     dims_padded = self%allocator%get_padded_dims(DIR_C)
 
-    threads = dim3(64, 1, 1)
-    blocks = dim3((n - 1)/64 + 1, 1, 1)
-    call sample_points<<<blocks, threads>>>( & !&
-      vals_d, points_d, a_d, b_d, c_d, n, d(1), d(2), d(3), &
-      dims(1), dims(2), dims(3), gdims(1), gdims(2), gdims(3), &
-      offset(1), offset(2), offset(3), self%mesh%grid%periodic_BC(1), &
-      self%mesh%grid%periodic_BC(2), self%mesh%grid%periodic_BC(3), &
-      dims_padded(3))
+    call check_cuda(x3d2_cuda_sample_points( &
+                    vals_d, points_d, a_d, b_d, c_d, size(a_d, 2), n, d, &
+                    dims, gdims, offset, &
+                    merge(1, 0, self%mesh%grid%periodic_BC), &
+                    dims_padded(3)), 'field_sample_points_cuda: kernel launch')
 
     vals = vals_d
 
@@ -132,14 +124,12 @@ contains
     real(dp), intent(in) :: points(:, :), coeffs(:, :)
     real(dp), intent(in) :: eps, r_cut
 
-    real(dp), device, pointer, dimension(:, :, :) :: a_d, b_d, c_d
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: a_d, b_d, c_d
     real(dp), device, allocatable :: src_d(:, :)
     integer, device, allocatable :: box_d(:, :)
     integer :: box(6, size(points, 2)), offset(3), dims_padded(3), n, nz_box
     integer :: dims(3), gdims(3)
     real(dp) :: src(6, size(points, 2)), d(3)
-    logical :: periodic(3)
-    type(dim3) :: blocks, threads
 
     call check_point_fields(a, b, c)
 
@@ -164,16 +154,14 @@ contains
     dims = self%mesh%get_dims(VERT)
     gdims = self%mesh%get_global_dims(VERT)
     offset = self%mesh%par%n_offset
-    periodic = self%mesh%grid%periodic_BC
     dims_padded = self%allocator%get_padded_dims(DIR_C)
 
-    threads = dim3(64, 1, 1)
-    blocks = dim3(n, nz_box, 1)
-    call add_gaussian_sources<<<blocks, threads>>>( & !&
-      a_d, b_d, c_d, src_d, box_d, n, 1._dp/eps**2, r_cut**2, &
-      d(1), d(2), d(3), dims(1), dims(2), dims(3), &
-      gdims(1), gdims(2), gdims(3), offset(1), offset(2), offset(3), &
-      periodic(1), periodic(2), periodic(3), dims_padded(3))
+    call check_cuda(x3d2_cuda_add_gaussian_sources( &
+                    a_d, b_d, c_d, size(a_d, 2), src_d, box_d, n, nz_box, &
+                    1._dp/eps**2, r_cut**2, d, dims, gdims, offset, &
+                    merge(1, 0, self%mesh%grid%periodic_BC), &
+                    dims_padded(3)), &
+                    'field_add_gaussian_sources_cuda: kernel launch')
 
   end subroutine field_add_gaussian_sources_cuda
 
