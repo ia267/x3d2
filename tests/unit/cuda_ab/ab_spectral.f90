@@ -102,6 +102,7 @@ contains
     call slab_cases(6, 4, 2, 3)
     call periodicity_cases(13, 37, 5)
     call periodicity_cases(12, 36, 4)
+    call periodicity_cases(257, 259, 2) ! several blocks, partial last
     call plane_case(13, 5)
     call postprocess_000_case(12, 40, 6, 37, 3)
     call postprocess_000_case(13, 36, 5, 36, 0)
