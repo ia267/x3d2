@@ -7,7 +7,7 @@
 // Y-slabs on several ranks.
 //
 // Spectral post-processing: the paired splits, Poisson solves and their
-// inverses of the 000, 010 and 100 cases (see below).
+// inverses of the 000, 010, 100 and 110 cases (see below).
 //
 // Arrays are Fortran arrays of any leading extents, passed as a pointer and
 // those extents (n1, n2[, n3]); the logical sizes (nx, ny, nz) are separate
@@ -298,25 +298,33 @@ __device__ __forceinline__ cplx make_cplx(real_t re, real_t im) {
   return {re, im};
 }
 
+// Forward and backward rotation of one entry by the coefficients (a, b)
+// of its mode; the products fuse as nvfortran fuses them.
+__device__ __forceinline__ void rotate_fw(real_t &r, real_t &c, real_t a,
+                                          real_t b) {
+  const real_t tr = r, tc = c;
+  r = fmadd(tc, a, tr * b);
+  c = fmadd(tc, b, -(tr * a));
+}
+
+__device__ __forceinline__ void rotate_bw(real_t &r, real_t &c, real_t a,
+                                          real_t b) {
+  const real_t tr = r, tc = c;
+  r = fmadd(tr, b, -(tc * a));
+  c = fmadd(tr, a, tc * b);
+}
+
 // Forward postprocess of one entry in dim3, then dim1. i1, i3 are 0-based
 // global modes; the sign flips above the half-way mode.
 __device__ __forceinline__ void postprocess_dim13_fw(
     real_t &r, real_t &c, int i1, int i3, int n1, int n3, const real_t *a1,
     const real_t *b1, const real_t *a3, const real_t *b3) {
-  real_t a = load_ro(a3 + i3), b = load_ro(b3 + i3);
-  real_t tr = r, tc = c;
-  r = fmadd(tc, a, tr * b);
-  c = fmadd(tc, b, -(tr * a));
+  rotate_fw(r, c, load_ro(a3 + i3), load_ro(b3 + i3));
   if (i3 > n3 / 2) {
     r = -r;
     c = -c;
   }
-  a = load_ro(a1 + i1);
-  b = load_ro(b1 + i1);
-  tr = r;
-  tc = c;
-  r = fmadd(tc, a, tr * b);
-  c = fmadd(tc, b, -(tr * a));
+  rotate_fw(r, c, load_ro(a1 + i1), load_ro(b1 + i1));
   if (i1 > n1 / 2) {
     r = -r;
     c = -c;
@@ -327,20 +335,12 @@ __device__ __forceinline__ void postprocess_dim13_fw(
 __device__ __forceinline__ void postprocess_dim13_bw(
     real_t &r, real_t &c, int i1, int i3, int n1, int n3, const real_t *a1,
     const real_t *b1, const real_t *a3, const real_t *b3) {
-  real_t a = load_ro(a3 + i3), b = load_ro(b3 + i3);
-  real_t tr = r, tc = c;
-  r = fmadd(tr, b, -(tc * a));
-  c = fmadd(tr, a, tc * b);
+  rotate_bw(r, c, load_ro(a3 + i3), load_ro(b3 + i3));
   if (i3 > n3 / 2) {
     r = -r;
     c = -c;
   }
-  a = load_ro(a1 + i1);
-  b = load_ro(b1 + i1);
-  tr = r;
-  tc = c;
-  r = fmadd(tr, b, -(tc * a));
-  c = fmadd(tr, a, tc * b);
+  rotate_bw(r, c, load_ro(a1 + i1), load_ro(b1 + i1));
   if (i1 > n1 / 2) {
     r = -r;
     c = -c;
@@ -768,6 +768,134 @@ __global__ void process_spectral_pair_bw(
   }
 }
 
+// 110 case. The spectral array is (nz/2+1, nx, ny): z (R2C) in dim1, a
+// serial loop j over its nz_h modes; x in dim2, thread i; y in dim3, block
+// k. x and y are cosine transformed and split into pairs (mode m with
+// n - m), z needs no sign flip since j only reaches nz/2. nx and ny are the
+// local loop bounds (x is split across ranks with cuFFTMp, y never is).
+
+// Step 1: normalisation by the global size, then the z rotation.
+__global__ void process_spectral_110_norm_z(Array3<cplx> div_u, int nz_h,
+                                            int nx, int ny, int nz, int nx_glob,
+                                            int ny_glob, const real_t *az,
+                                            const real_t *bz) {
+  const int i = threadIdx.x + blockIdx.x * blockDim.x;
+  const int k = blockIdx.y;
+  if (i >= nx || k >= ny) return;
+
+  for (int j = 0; j < nz_h; ++j) {
+    const cplx d = div_u(j, i, k);
+    real_t r = normalise(d.re, nx_glob, ny_glob, nz);
+    real_t c = normalise(d.im, nx_glob, ny_glob, nz);
+    rotate_fw(r, c, load_ro(az + j), load_ro(bz + j));
+    div_u(j, i, k) = make_cplx(r, c);
+  }
+}
+
+// Steps 2 and 6 on a single rank: the x pair split (forward) or
+// recombination (backward). Thread i in [1, nx/2] updates mode i and its
+// partner nx - i; at the Nyquist mode of an even nx the two coincide and
+// the second write repeats the first. x_sp_st offsets the coefficients.
+template <bool forward>
+__global__ void process_spectral_110_x_pair(Array3<cplx> div_u, int nz_h,
+                                            int nx, int ny, int x_sp_st,
+                                            const real_t *ax,
+                                            const real_t *bx) {
+  const int i = threadIdx.x + blockIdx.x * blockDim.x;
+  const int k = blockIdx.y;
+  if (i < 1 || i > nx / 2 || k >= ny) return;
+
+  const int ip = nx - i;
+  for (int j = 0; j < nz_h; ++j) {
+    const cplx own = div_u(j, i, k), partner = div_u(j, ip, k);
+    if (forward) {
+      div_u(j, i, k) = pair_fw(own, partner, i + x_sp_st, ax, bx);
+      div_u(j, ip, k) = pair_fw(partner, own, ip + x_sp_st, ax, bx);
+    } else {
+      div_u(j, i, k) = pair_bw(own, partner, i + x_sp_st, ax, bx);
+      div_u(j, ip, k) = pair_bw(partner, own, ip + x_sp_st, ax, bx);
+    }
+  }
+}
+
+// Steps 3 and 5: the y pair split or recombination. Block k in [1, ny/2]
+// updates mode k and its partner ny - k.
+template <bool forward>
+__global__ void process_spectral_110_y_pair(Array3<cplx> div_u, int nz_h,
+                                            int nx, int ny, int y_sp_st,
+                                            const real_t *ay,
+                                            const real_t *by) {
+  const int i = threadIdx.x + blockIdx.x * blockDim.x;
+  const int k = blockIdx.y;
+  if (i >= nx || k < 1 || k > ny / 2) return;
+
+  const int kp = ny - k;
+  for (int j = 0; j < nz_h; ++j) {
+    const cplx own = div_u(j, i, k), partner = div_u(j, i, kp);
+    if (forward) {
+      div_u(j, i, k) = pair_fw(own, partner, k + y_sp_st, ay, by);
+      div_u(j, i, kp) = pair_fw(partner, own, kp + y_sp_st, ay, by);
+    } else {
+      div_u(j, i, k) = pair_bw(own, partner, k + y_sp_st, ay, by);
+      div_u(j, i, kp) = pair_bw(partner, own, kp + y_sp_st, ay, by);
+    }
+  }
+}
+
+// Step 4: the Poisson solve. Neither cosine direction has a Nyquist mode,
+// so only the eps_wave test applies (no zeroing as in 010, #465).
+__global__ void process_spectral_110_poisson(Array3<cplx> div_u,
+                                             Array3In<cplx> waves, int nz_h,
+                                             int nx, int ny) {
+  const int i = threadIdx.x + blockIdx.x * blockDim.x;
+  const int k = blockIdx.y;
+  if (i >= nx || k >= ny) return;
+
+  for (int j = 0; j < nz_h; ++j) {
+    const cplx d = div_u(j, i, k);
+    real_t r = d.re, c = d.im;
+    poisson_divide(r, c, waves(j, i, k));
+    div_u(j, i, k) = make_cplx(r, c);
+  }
+}
+
+// Steps 2 and 6 on several ranks: the x pairing with the partner read from
+// the dim2 mirror of the partner rank's slab, or from plane(j, k) for the
+// first local mode. Only this rank's own modes are updated; global mode 0
+// is self paired and left alone.
+template <bool forward>
+__global__ void process_spectral_110_x_pair_mirror(
+    Array3<cplx> div_u, Array3In<cplx> mirror, Array3In<cplx> plane, int nz_h,
+    int nx_l, int ny, int x_sp_st, const real_t *ax, const real_t *bx) {
+  const int i = threadIdx.x + blockIdx.x * blockDim.x;
+  const int k = blockIdx.y;
+  if (i >= nx_l || k >= ny) return;
+
+  const int ix = i + x_sp_st;
+  if (ix == 0) return;
+  for (int j = 0; j < nz_h; ++j) {
+    const cplx partner = (i == 0) ? plane(j, k, 0) : mirror(j, nx_l - i, k);
+    div_u(j, i, k) = forward ? pair_fw(div_u(j, i, k), partner, ix, ax, bx)
+                             : pair_bw(div_u(j, i, k), partner, ix, ax, bx);
+  }
+}
+
+// Step 7: the backward z rotation.
+__global__ void process_spectral_110_z_bw(Array3<cplx> div_u, int nz_h, int nx,
+                                          int ny, const real_t *az,
+                                          const real_t *bz) {
+  const int i = threadIdx.x + blockIdx.x * blockDim.x;
+  const int k = blockIdx.y;
+  if (i >= nx || k >= ny) return;
+
+  for (int j = 0; j < nz_h; ++j) {
+    const cplx d = div_u(j, i, k);
+    real_t r = d.re, c = d.im;
+    rotate_bw(r, c, load_ro(az + j), load_ro(bz + j));
+    div_u(j, i, k) = make_cplx(r, c);
+  }
+}
+
 // The (n, ceil(m/tpb)) grid of tpb = min(m, 256) threads of the kernels
 // with a block per plane and a thread per line.
 struct PlaneLines {
@@ -1061,5 +1189,85 @@ extern "C" int x3d2_cuda_process_spectral_pair_bw(
   process_spectral_pair_bw<<<copy_grid(nx_spec, n_k), 16>>>(
       {div_u, du_n1, du_n2}, {mirror, m_n1, m_n2}, {mirror_plane, p_n1, 1},
       nx_spec, ny_spec, y_sp_st, nx, nz, ax, bx, ay, by, az, bz);
+  X3D2_LAUNCH_RETURN();
+}
+
+// 110 case: every launch has a thread per x mode and a block per y mode.
+
+extern "C" int x3d2_cuda_process_spectral_110_norm_z(
+    cplx *div_u, int du_n1, int du_n2, int nz_h, int nx, int ny, int nz,
+    int nx_glob, int ny_glob, const real_t *az, const real_t *bz) {
+  process_spectral_110_norm_z<<<copy_grid(nx, ny), 16>>>(
+      {div_u, du_n1, du_n2}, nz_h, nx, ny, nz, nx_glob, ny_glob, az, bz);
+  X3D2_LAUNCH_RETURN();
+}
+
+extern "C" int x3d2_cuda_process_spectral_110_x_pair_fw(
+    cplx *div_u, int du_n1, int du_n2, int nz_h, int nx, int ny, int x_sp_st,
+    const real_t *ax, const real_t *bx) {
+  process_spectral_110_x_pair<true><<<copy_grid(nx, ny), 16>>>(
+      {div_u, du_n1, du_n2}, nz_h, nx, ny, x_sp_st, ax, bx);
+  X3D2_LAUNCH_RETURN();
+}
+
+extern "C" int x3d2_cuda_process_spectral_110_x_pair_bw(
+    cplx *div_u, int du_n1, int du_n2, int nz_h, int nx, int ny, int x_sp_st,
+    const real_t *ax, const real_t *bx) {
+  process_spectral_110_x_pair<false><<<copy_grid(nx, ny), 16>>>(
+      {div_u, du_n1, du_n2}, nz_h, nx, ny, x_sp_st, ax, bx);
+  X3D2_LAUNCH_RETURN();
+}
+
+extern "C" int x3d2_cuda_process_spectral_110_y_pair_fw(
+    cplx *div_u, int du_n1, int du_n2, int nz_h, int nx, int ny, int y_sp_st,
+    const real_t *ay, const real_t *by) {
+  process_spectral_110_y_pair<true><<<copy_grid(nx, ny), 16>>>(
+      {div_u, du_n1, du_n2}, nz_h, nx, ny, y_sp_st, ay, by);
+  X3D2_LAUNCH_RETURN();
+}
+
+extern "C" int x3d2_cuda_process_spectral_110_y_pair_bw(
+    cplx *div_u, int du_n1, int du_n2, int nz_h, int nx, int ny, int y_sp_st,
+    const real_t *ay, const real_t *by) {
+  process_spectral_110_y_pair<false><<<copy_grid(nx, ny), 16>>>(
+      {div_u, du_n1, du_n2}, nz_h, nx, ny, y_sp_st, ay, by);
+  X3D2_LAUNCH_RETURN();
+}
+
+extern "C" int x3d2_cuda_process_spectral_110_poisson(
+    cplx *div_u, int du_n1, int du_n2, const cplx *waves, int w_n1, int w_n2,
+    int nz_h, int nx, int ny) {
+  process_spectral_110_poisson<<<copy_grid(nx, ny), 16>>>(
+      {div_u, du_n1, du_n2}, {waves, w_n1, w_n2}, nz_h, nx, ny);
+  X3D2_LAUNCH_RETURN();
+}
+
+// mirror is (m_n1, m_n2, *) and plane (p_n1, *).
+extern "C" int x3d2_cuda_process_spectral_110_x_pair_fw_mirror(
+    cplx *div_u, int du_n1, int du_n2, const cplx *mirror, int m_n1, int m_n2,
+    const cplx *plane, int p_n1, int nz_h, int nx_l, int ny, int x_sp_st,
+    const real_t *ax, const real_t *bx) {
+  process_spectral_110_x_pair_mirror<true><<<copy_grid(nx_l, ny), 16>>>(
+      {div_u, du_n1, du_n2}, {mirror, m_n1, m_n2}, {plane, p_n1, 1}, nz_h, nx_l,
+      ny, x_sp_st, ax, bx);
+  X3D2_LAUNCH_RETURN();
+}
+
+extern "C" int x3d2_cuda_process_spectral_110_x_pair_bw_mirror(
+    cplx *div_u, int du_n1, int du_n2, const cplx *mirror, int m_n1, int m_n2,
+    const cplx *plane, int p_n1, int nz_h, int nx_l, int ny, int x_sp_st,
+    const real_t *ax, const real_t *bx) {
+  process_spectral_110_x_pair_mirror<false><<<copy_grid(nx_l, ny), 16>>>(
+      {div_u, du_n1, du_n2}, {mirror, m_n1, m_n2}, {plane, p_n1, 1}, nz_h, nx_l,
+      ny, x_sp_st, ax, bx);
+  X3D2_LAUNCH_RETURN();
+}
+
+extern "C" int x3d2_cuda_process_spectral_110_z_bw(cplx *div_u, int du_n1,
+                                                   int du_n2, int nz_h, int nx,
+                                                   int ny, const real_t *az,
+                                                   const real_t *bz) {
+  process_spectral_110_z_bw<<<copy_grid(nx, ny), 16>>>({div_u, du_n1, du_n2},
+                                                       nz_h, nx, ny, az, bz);
   X3D2_LAUNCH_RETURN();
 }

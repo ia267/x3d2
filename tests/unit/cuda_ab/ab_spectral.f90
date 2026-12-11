@@ -35,7 +35,16 @@ module m_cuda_ab_spectral
     x3d2_cuda_process_spectral_000, x3d2_cuda_process_spectral_010, &
     x3d2_cuda_process_spectral_010_fw, x3d2_cuda_process_spectral_010_bw, &
     x3d2_cuda_process_spectral_010_poisson, x3d2_cuda_process_spectral_fw, &
-    x3d2_cuda_process_spectral_pair_fw, x3d2_cuda_process_spectral_pair_bw
+    x3d2_cuda_process_spectral_pair_fw, x3d2_cuda_process_spectral_pair_bw, &
+    x3d2_cuda_process_spectral_110_norm_z, &
+    x3d2_cuda_process_spectral_110_x_pair_fw, &
+    x3d2_cuda_process_spectral_110_x_pair_bw, &
+    x3d2_cuda_process_spectral_110_y_pair_fw, &
+    x3d2_cuda_process_spectral_110_y_pair_bw, &
+    x3d2_cuda_process_spectral_110_poisson, &
+    x3d2_cuda_process_spectral_110_x_pair_fw_mirror, &
+    x3d2_cuda_process_spectral_110_x_pair_bw_mirror, &
+    x3d2_cuda_process_spectral_110_z_bw
   use m_legacy_cuda_spectral, only: &
     legacy_memcpy3d => memcpy3D, &
     legacy_memcpy3d_transpose => memcpy3D_with_transpose, &
@@ -62,7 +71,16 @@ module m_cuda_ab_spectral
     legacy_process_spectral_010_poisson => process_spectral_010_poisson, &
     legacy_process_spectral_fw => process_spectral_fw, &
     legacy_process_spectral_pair_fw => process_spectral_pair_fw, &
-    legacy_process_spectral_pair_bw => process_spectral_pair_bw
+    legacy_process_spectral_pair_bw => process_spectral_pair_bw, &
+    legacy_110_norm_z => process_spectral_110_norm_z, &
+    legacy_110_x_pair_fw => process_spectral_110_x_pair_fw, &
+    legacy_110_x_pair_bw => process_spectral_110_x_pair_bw, &
+    legacy_110_y_pair_fw => process_spectral_110_y_pair_fw, &
+    legacy_110_y_pair_bw => process_spectral_110_y_pair_bw, &
+    legacy_110_poisson => process_spectral_110_poisson, &
+    legacy_110_x_pair_fw_mirror => process_spectral_110_x_pair_fw_mirror, &
+    legacy_110_x_pair_bw_mirror => process_spectral_110_x_pair_bw_mirror, &
+    legacy_110_z_bw => process_spectral_110_z_bw
   use m_cuda_ab_util, only: fill_random, compare
 
   implicit none
@@ -99,6 +117,10 @@ contains
     call poisson_010_case(40, 13, 8, 4, 4, 0, 1)
     call staged_case(40, 19, 6, 0)
     call staged_case(40, 18, 5, 4)
+    call chain_110_case(10, 37, 9, 0, 0)
+    call chain_110_case(9, 36, 8, 3, 2)
+    call mirror_110_case(10, 19, 8, 0)
+    call mirror_110_case(9, 18, 7, 5)
   end subroutine ab_spectral
 
   subroutine copy_cases(nx, ny, nz)
@@ -647,6 +669,114 @@ contains
     call compare_cplx('spectral: process_spectral_pair_bw', ref_d, new_d, &
                       size(ref_d))
   end subroutine staged_case
+
+  subroutine chain_110_case(nz, nx, ny, x_sp_st, y_sp_st)
+    !! The seven single rank 110 launches in order, compared after each.
+    !! An even nx has a Nyquist mode that pairs with itself.
+    integer, value :: nz, nx, ny, x_sp_st, y_sp_st
+
+    complex(dp), device, allocatable :: ref_d(:, :, :), new_d(:, :, :), &
+                                        w_d(:, :, :)
+    real(dp), device, allocatable :: ax(:), bx(:), ay(:), by(:), az(:), bz(:)
+    integer :: nz_h, n1, n2
+    type(dim3) :: grid
+
+    nz_h = nz/2 + 1
+    call random_cplx(ref_d, nz_h + 1, nx + 2, ny + 1, 451)
+    allocate (new_d, mold=ref_d)
+    new_d = ref_d
+    n1 = size(new_d, 1); n2 = size(new_d, 2)
+    call random_waves(w_d, nz_h + 2, nx + 1, ny, 461)
+    call random_coeffs(ax, bx, ay, by, az, bz, 471)
+    grid = dim3((nx - 1)/16 + 1, ny, 1)
+
+    call legacy_110_norm_z<<<grid, 16>>>(ref_d, nz_h, nx, ny, nz, nx + 2, & !&
+                                         ny + 1, az, bz)
+    call check_cuda(x3d2_cuda_process_spectral_110_norm_z( &
+                    new_d, n1, n2, nz_h, nx, ny, nz, nx + 2, ny + 1, az, &
+                    bz), 'x3d2_cuda_process_spectral_110_norm_z')
+    call compare_cplx('spectral: 110_norm_z', ref_d, new_d, size(ref_d))
+
+    call legacy_110_x_pair_fw<<<grid, 16>>>(ref_d, nz_h, nx, ny, x_sp_st, & !&
+                                            ax, bx)
+    call check_cuda(x3d2_cuda_process_spectral_110_x_pair_fw( &
+                    new_d, n1, n2, nz_h, nx, ny, x_sp_st, ax, bx), &
+                    'x3d2_cuda_process_spectral_110_x_pair_fw')
+    call compare_cplx('spectral: 110_x_pair_fw', ref_d, new_d, size(ref_d))
+
+    call legacy_110_y_pair_fw<<<grid, 16>>>(ref_d, nz_h, nx, ny, y_sp_st, & !&
+                                            ay, by)
+    call check_cuda(x3d2_cuda_process_spectral_110_y_pair_fw( &
+                    new_d, n1, n2, nz_h, nx, ny, y_sp_st, ay, by), &
+                    'x3d2_cuda_process_spectral_110_y_pair_fw')
+    call compare_cplx('spectral: 110_y_pair_fw', ref_d, new_d, size(ref_d))
+
+    call legacy_110_poisson<<<grid, 16>>>(ref_d, w_d, nz_h, nx, ny)
+    call check_cuda(x3d2_cuda_process_spectral_110_poisson( &
+                    new_d, n1, n2, w_d, size(w_d, 1), size(w_d, 2), nz_h, &
+                    nx, ny), 'x3d2_cuda_process_spectral_110_poisson')
+    call compare_cplx('spectral: 110_poisson', ref_d, new_d, size(ref_d))
+
+    call legacy_110_y_pair_bw<<<grid, 16>>>(ref_d, nz_h, nx, ny, y_sp_st, & !&
+                                            ay, by)
+    call check_cuda(x3d2_cuda_process_spectral_110_y_pair_bw( &
+                    new_d, n1, n2, nz_h, nx, ny, y_sp_st, ay, by), &
+                    'x3d2_cuda_process_spectral_110_y_pair_bw')
+    call compare_cplx('spectral: 110_y_pair_bw', ref_d, new_d, size(ref_d))
+
+    call legacy_110_x_pair_bw<<<grid, 16>>>(ref_d, nz_h, nx, ny, x_sp_st, & !&
+                                            ax, bx)
+    call check_cuda(x3d2_cuda_process_spectral_110_x_pair_bw( &
+                    new_d, n1, n2, nz_h, nx, ny, x_sp_st, ax, bx), &
+                    'x3d2_cuda_process_spectral_110_x_pair_bw')
+    call compare_cplx('spectral: 110_x_pair_bw', ref_d, new_d, size(ref_d))
+
+    call legacy_110_z_bw<<<grid, 16>>>(ref_d, nz_h, nx, ny, az, bz)
+    call check_cuda(x3d2_cuda_process_spectral_110_z_bw( &
+                    new_d, n1, n2, nz_h, nx, ny, az, bz), &
+                    'x3d2_cuda_process_spectral_110_z_bw')
+    call compare_cplx('spectral: 110_z_bw', ref_d, new_d, size(ref_d))
+  end subroutine chain_110_case
+
+  subroutine mirror_110_case(nz, nx_l, ny, x_sp_st)
+    !! The mirror-aware x pair split and recombination of several ranks.
+    !! With x_sp_st = 0 the slab holds global mode 1, which is left alone.
+    integer, value :: nz, nx_l, ny, x_sp_st
+
+    complex(dp), device, allocatable :: ref_d(:, :, :), new_d(:, :, :), &
+                                        m_d(:, :, :), p_d(:, :, :)
+    real(dp), device, allocatable :: ax(:), bx(:), ay(:), by(:), az(:), bz(:)
+    integer :: nz_h, n1, n2
+    type(dim3) :: grid
+
+    nz_h = nz/2 + 1
+    call random_cplx(ref_d, nz_h + 1, nx_l + 2, ny + 1, 481)
+    allocate (new_d, mold=ref_d)
+    new_d = ref_d
+    n1 = size(new_d, 1); n2 = size(new_d, 2)
+    call random_cplx(m_d, nz_h + 2, nx_l + 1, ny + 1, 491)
+    call random_cplx(p_d, nz_h + 3, ny + 1, 1, 501)
+    call random_coeffs(ax, bx, ay, by, az, bz, 511)
+    grid = dim3((nx_l - 1)/16 + 1, ny, 1)
+
+    call legacy_110_x_pair_fw_mirror<<<grid, 16>>>( & !&
+      ref_d, m_d, p_d(:, :, 1), nz_h, nx_l, ny, x_sp_st, ax, bx)
+    call check_cuda(x3d2_cuda_process_spectral_110_x_pair_fw_mirror( &
+                    new_d, n1, n2, m_d, size(m_d, 1), size(m_d, 2), p_d, &
+                    size(p_d, 1), nz_h, nx_l, ny, x_sp_st, ax, bx), &
+                    'x3d2_cuda_process_spectral_110_x_pair_fw_mirror')
+    call compare_cplx('spectral: 110_x_pair_fw_mirror', ref_d, new_d, &
+                      size(ref_d))
+
+    call legacy_110_x_pair_bw_mirror<<<grid, 16>>>( & !&
+      ref_d, m_d, p_d(:, :, 1), nz_h, nx_l, ny, x_sp_st, ax, bx)
+    call check_cuda(x3d2_cuda_process_spectral_110_x_pair_bw_mirror( &
+                    new_d, n1, n2, m_d, size(m_d, 1), size(m_d, 2), p_d, &
+                    size(p_d, 1), nz_h, nx_l, ny, x_sp_st, ax, bx), &
+                    'x3d2_cuda_process_spectral_110_x_pair_bw_mirror')
+    call compare_cplx('spectral: 110_x_pair_bw_mirror', ref_d, new_d, &
+                      size(ref_d))
+  end subroutine mirror_110_case
 
   subroutine compare_cplx(name, ref_d, new_d, n)
     !! Bitwise comparison of n complex values, as 2n reals

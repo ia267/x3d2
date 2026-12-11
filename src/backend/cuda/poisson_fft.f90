@@ -16,15 +16,6 @@ module m_cuda_poisson_fft
 
   use m_cuda_allocator, only: cuda_field_t
   use m_cuda_sendrecv, only: default_stream
-  use m_cuda_spectral, only: process_spectral_110_norm_z, &
-                             process_spectral_110_x_pair_fw, &
-                             process_spectral_110_y_pair_fw, &
-                             process_spectral_110_poisson, &
-                             process_spectral_110_y_pair_bw, &
-                             process_spectral_110_x_pair_bw, &
-                             process_spectral_110_x_pair_fw_mirror, &
-                             process_spectral_110_x_pair_bw_mirror, &
-                             process_spectral_110_z_bw
   use m_cuda_kernels_spectral, only: &
     x3d2_cuda_memcpy3d, x3d2_cuda_memcpy3d_transpose, &
     x3d2_cuda_memcpy3d_transpose_back, x3d2_cuda_transpose_xyz_to_zxy, &
@@ -38,7 +29,16 @@ module m_cuda_poisson_fft
     x3d2_cuda_process_spectral_000, x3d2_cuda_process_spectral_010, &
     x3d2_cuda_process_spectral_010_fw, x3d2_cuda_process_spectral_010_bw, &
     x3d2_cuda_process_spectral_010_poisson, x3d2_cuda_process_spectral_fw, &
-    x3d2_cuda_process_spectral_pair_fw, x3d2_cuda_process_spectral_pair_bw
+    x3d2_cuda_process_spectral_pair_fw, x3d2_cuda_process_spectral_pair_bw, &
+    x3d2_cuda_process_spectral_110_norm_z, &
+    x3d2_cuda_process_spectral_110_x_pair_fw, &
+    x3d2_cuda_process_spectral_110_x_pair_bw, &
+    x3d2_cuda_process_spectral_110_y_pair_fw, &
+    x3d2_cuda_process_spectral_110_y_pair_bw, &
+    x3d2_cuda_process_spectral_110_poisson, &
+    x3d2_cuda_process_spectral_110_x_pair_fw_mirror, &
+    x3d2_cuda_process_spectral_110_x_pair_bw_mirror, &
+    x3d2_cuda_process_spectral_110_z_bw
   use m_logger, only: log_info, log_warn, abort_run, check_mpi, str
   use m_cuda_errors, only: check_cuda, check_cufft
 
@@ -1790,9 +1790,8 @@ contains
     class(cuda_poisson_11x_t) :: self
 
     type(cudaXtDesc), pointer :: descriptor
-    complex(dp), device, dimension(:, :, :), pointer :: c_dev
-    type(dim3) :: blocks, threads
-    integer :: tsize, nz_h
+    complex(dp), device, dimension(:, :, :), pointer, contiguous :: c_dev
+    integer :: nz_h, n1, n2
 
     ! Get pointer to the appropriate FFT data storage
     if (self%use_cufftmp) then
@@ -1806,85 +1805,83 @@ contains
 
     nz_h = self%nx_spec  ! = nz/2+1 (1st dim of spectral array)
 
-    tsize = 16
-    ! threads over X (ny_spec = local nx), blocks over Y (nz_spec = ny)
-    blocks = dim3((self%ny_spec - 1)/tsize + 1, self%nz_spec, 1)
-    threads = dim3(tsize, 1, 1)
+    n1 = size(c_dev, 1)
+    n2 = size(c_dev, 2)
+
+    ! Every launch has a thread per X mode (ny_spec = local nx) and a block
+    ! per Y mode (nz_spec = ny)
 
     ! Step 1: normalise + Z periodic forward
-    call process_spectral_110_norm_z<<<blocks, threads>>>( & !&
-      c_dev, nz_h, &
-      self%ny_spec, self%nz_spec, self%nz_glob, &
-      self%nx_glob, self%ny_glob, &
-      self%az_dev, self%bz_dev &
-      )
+    call check_cuda(x3d2_cuda_process_spectral_110_norm_z( &
+                    c_dev, n1, n2, nz_h, self%ny_spec, self%nz_spec, &
+                    self%nz_glob, self%nx_glob, self%ny_glob, self%az_dev, &
+                    self%bz_dev), 'process_spectral_110_norm_z')
 
     ! On multiple ranks X is split across ranks by cuFFTMp, reached through
     ! the dim2 mirror. Y stays whole (self%sp_st(3) is always 0), so its
     ! pair kernels are the same on one rank and on several.
     if (.not. self%use_cufftmp) then
       ! Step 2: X paired split (forward)
-      call process_spectral_110_x_pair_fw<<<blocks, threads>>>( & !&
-        c_dev, nz_h, &
-        self%ny_spec, self%nz_spec, self%sp_st(2), &
-        self%ax_dev, self%bx_dev &
-        )
+      call check_cuda(x3d2_cuda_process_spectral_110_x_pair_fw( &
+                      c_dev, n1, n2, nz_h, self%ny_spec, self%nz_spec, &
+                      self%sp_st(2), self%ax_dev, self%bx_dev), &
+                      'process_spectral_110_x_pair_fw')
     else
       ! Fetch the X pairing partners that live on other ranks
       call self%exchange_dim2_mirror(c_dev)
 
       ! Step 2: X paired split (forward), mirror-aware
-      call process_spectral_110_x_pair_fw_mirror<<<blocks, threads>>>( & !&
-        c_dev, self%c_mirror_dev, self%c_plane_recv_dev, nz_h, &
-        self%ny_spec, self%nz_spec, self%sp_st(2), &
-        self%ax_dev, self%bx_dev &
-        )
+      call check_cuda(x3d2_cuda_process_spectral_110_x_pair_fw_mirror( &
+                      c_dev, n1, n2, self%c_mirror_dev, &
+                      size(self%c_mirror_dev, 1), size(self%c_mirror_dev, 2), &
+                      self%c_plane_recv_dev, size(self%c_plane_recv_dev, 1), &
+                      nz_h, self%ny_spec, self%nz_spec, self%sp_st(2), &
+                      self%ax_dev, self%bx_dev), &
+                      'process_spectral_110_x_pair_fw_mirror')
     end if
 
     ! Step 3: Y paired split (forward)
-    call process_spectral_110_y_pair_fw<<<blocks, threads>>>( & !&
-      c_dev, nz_h, &
-      self%ny_spec, self%nz_spec, self%sp_st(3), &
-      self%ay_dev, self%by_dev &
-      )
+    call check_cuda(x3d2_cuda_process_spectral_110_y_pair_fw( &
+                    c_dev, n1, n2, nz_h, self%ny_spec, self%nz_spec, &
+                    self%sp_st(3), self%ay_dev, self%by_dev), &
+                    'process_spectral_110_y_pair_fw')
 
     ! Step 4: Poisson solve
-    call process_spectral_110_poisson<<<blocks, threads>>>( & !&
-      c_dev, self%waves_dev, nz_h, self%ny_spec, self%nz_spec &
-      )
+    call check_cuda(x3d2_cuda_process_spectral_110_poisson( &
+                    c_dev, n1, n2, self%waves_dev, size(self%waves_dev, 1), &
+                    size(self%waves_dev, 2), nz_h, self%ny_spec, &
+                    self%nz_spec), 'process_spectral_110_poisson')
 
     ! Step 5: Y paired recombine (backward)
-    call process_spectral_110_y_pair_bw<<<blocks, threads>>>( & !&
-      c_dev, nz_h, &
-      self%ny_spec, self%nz_spec, self%sp_st(3), &
-      self%ay_dev, self%by_dev &
-      )
+    call check_cuda(x3d2_cuda_process_spectral_110_y_pair_bw( &
+                    c_dev, n1, n2, nz_h, self%ny_spec, self%nz_spec, &
+                    self%sp_st(3), self%ay_dev, self%by_dev), &
+                    'process_spectral_110_y_pair_bw')
 
     if (.not. self%use_cufftmp) then
       ! Step 6: X paired recombine (backward)
-      call process_spectral_110_x_pair_bw<<<blocks, threads>>>( & !&
-        c_dev, nz_h, &
-        self%ny_spec, self%nz_spec, self%sp_st(2), &
-        self%ax_dev, self%bx_dev &
-        )
+      call check_cuda(x3d2_cuda_process_spectral_110_x_pair_bw( &
+                      c_dev, n1, n2, nz_h, self%ny_spec, self%nz_spec, &
+                      self%sp_st(2), self%ax_dev, self%bx_dev), &
+                      'process_spectral_110_x_pair_bw')
     else
       ! Steps 2 to 5 rewrote every mode, so the mirror is stale
       call self%exchange_dim2_mirror(c_dev)
 
       ! Step 6: X paired recombine (backward), mirror-aware
-      call process_spectral_110_x_pair_bw_mirror<<<blocks, threads>>>( & !&
-        c_dev, self%c_mirror_dev, self%c_plane_recv_dev, nz_h, &
-        self%ny_spec, self%nz_spec, self%sp_st(2), &
-        self%ax_dev, self%bx_dev &
-        )
+      call check_cuda(x3d2_cuda_process_spectral_110_x_pair_bw_mirror( &
+                      c_dev, n1, n2, self%c_mirror_dev, &
+                      size(self%c_mirror_dev, 1), size(self%c_mirror_dev, 2), &
+                      self%c_plane_recv_dev, size(self%c_plane_recv_dev, 1), &
+                      nz_h, self%ny_spec, self%nz_spec, self%sp_st(2), &
+                      self%ax_dev, self%bx_dev), &
+                      'process_spectral_110_x_pair_bw_mirror')
     end if
 
     ! Step 7: Z periodic undo (backward)
-    call process_spectral_110_z_bw<<<blocks, threads>>>( & !&
-      c_dev, nz_h, &
-      self%ny_spec, self%nz_spec, &
-      self%az_dev, self%bz_dev &
-      )
+    call check_cuda(x3d2_cuda_process_spectral_110_z_bw( &
+                    c_dev, n1, n2, nz_h, self%ny_spec, self%nz_spec, &
+                    self%az_dev, self%bz_dev), 'process_spectral_110_z_bw')
 
   end subroutine fft_postprocess_110_cuda
 
