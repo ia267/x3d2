@@ -12,29 +12,6 @@ using namespace x3d2;
 
 namespace {
 
-// atomicMax for reals by compare-and-swap: stores val only if it is
-// greater than the current value, so a NaN val never replaces it.
-__device__ __forceinline__ void atomic_max(double *addr, double val) {
-  auto *a = reinterpret_cast<unsigned long long *>(addr);
-  unsigned long long old = *a;
-  while (val > __longlong_as_double(old)) {
-    const unsigned long long seen =
-        atomicCAS(a, old, __double_as_longlong(val));
-    if (seen == old) break;
-    old = seen;
-  }
-}
-
-__device__ __forceinline__ void atomic_max(float *addr, float val) {
-  auto *a = reinterpret_cast<unsigned int *>(addr);
-  unsigned int old = *a;
-  while (val > __uint_as_float(old)) {
-    const unsigned int seen = atomicCAS(a, old, __float_as_uint(val));
-    if (seen == old) break;
-    old = seen;
-  }
-}
-
 // The pencil group of this block, and whether this lane is a real line.
 __device__ __forceinline__ bool pencil_line(int n_i_pad, int n_j, int &b) {
   b = blockIdx.x + blockIdx.y * n_i_pad;
@@ -83,7 +60,7 @@ __global__ void field_max_sum(real_t *max_f, real_t *sum_f, PencilIn<real_t> f,
     line_max = fmax(line_max, v);
   }
   atomicAdd(sum_f, line_sum);
-  atomic_max(max_f, line_max);
+  atomic_max_real(max_f, line_max);
 }
 
 __global__ void volume_integral(real_t *s, PencilIn<real_t> f, int n,
@@ -108,7 +85,7 @@ __global__ void slice_max_sum(real_t *max_f, real_t *sum_f, PencilIn<real_t> f,
 
   const real_t v = f(i, i_slice, b);
   atomicAdd(sum_f, v);
-  atomic_max(max_f, v);
+  atomic_max_real(max_f, v);
 }
 
 // Sum over (y, z) of w(y)*wz(z)*f(i_slice, y, z) of a DIR_X field, where
@@ -157,7 +134,7 @@ __global__ void field_plane_sums_reduce(real_t *sums,
   sums[j] = plane_sum;
 }
 
-dim3 line_grid(int n_i, int n_j) { return dim3(n_i, (n_j + SZ - 1) / SZ, 1); }
+dim3 line_grid(int n_i, int n_j) { return dim3(n_i, ceil_div(n_j, SZ)); }
 
 }  // namespace
 
@@ -220,10 +197,10 @@ extern "C" int x3d2_cuda_x_slice_weighted_sum(real_t *sum_f, const real_t *f,
 extern "C" int x3d2_cuda_field_plane_sums(real_t *sums, real_t *partial,
                                           const real_t *f, int f_n2, int nx,
                                           int ny, int nz) {
-  field_plane_partial_sums<<<dim3((ny + SZ - 1) / SZ, nz, 1), SZ>>>(
+  field_plane_partial_sums<<<dim3(ceil_div(ny, SZ), nz), SZ>>>(
       partial, {f, f_n2}, nx, ny, nz);
   const int threads = 64;
-  field_plane_sums_reduce<<<(ny + threads - 1) / threads, threads>>>(
-      sums, partial, ny, nz);
+  field_plane_sums_reduce<<<ceil_div(ny, threads), threads>>>(sums, partial, ny,
+                                                              nz);
   X3D2_LAUNCH_RETURN();
 }
