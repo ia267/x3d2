@@ -194,6 +194,108 @@ module m_cuda_kernels_spectral
       complex(dp), device, intent(in) :: div_u(*)
       integer(c_int), value :: plane_n1, div_n1, div_n2, nx_spec, nz_spec
     end function x3d2_cuda_pack_spectral_plane
+
+    ! Spectral post-processing of the 000, 010 and 100 cases. div_u and
+    ! waves are complex (n1, n2, *) slabs; nx, ny, nz are the global sizes;
+    ! n_k is the number of dim3 modes in the slab.
+
+    integer(c_int) function x3d2_cuda_process_spectral_000( &
+      div_u, du_n1, du_n2, waves, w_n1, w_n2, nx_spec, ny_spec, n_k, &
+      y_sp_st, nx, ny, nz, ax, bx, ay, by, az, bz) &
+      bind(c, name='x3d2_cuda_process_spectral_000')
+      import :: c_int, dp
+      complex(dp), device, intent(inout) :: div_u(*)
+      complex(dp), device, intent(in) :: waves(*)
+      real(dp), device, intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
+                                      bz(*)
+      integer(c_int), value :: du_n1, du_n2, w_n1, w_n2, nx_spec, ny_spec, &
+                               n_k, y_sp_st, nx, ny, nz
+    end function x3d2_cuda_process_spectral_000
+
+    integer(c_int) function x3d2_cuda_process_spectral_010( &
+      div_u, du_n1, du_n2, waves, w_n1, w_n2, nx_spec, ny_spec, n_k, &
+      y_sp_st, nx, ny, nz, ax, bx, ay, by, az, bz) &
+      bind(c, name='x3d2_cuda_process_spectral_010')
+      import :: c_int, dp
+      complex(dp), device, intent(inout) :: div_u(*)
+      complex(dp), device, intent(in) :: waves(*)
+      real(dp), device, intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
+                                      bz(*)
+      integer(c_int), value :: du_n1, du_n2, w_n1, w_n2, nx_spec, ny_spec, &
+                               n_k, y_sp_st, nx, ny, nz
+    end function x3d2_cuda_process_spectral_010
+
+    integer(c_int) function x3d2_cuda_process_spectral_010_fw( &
+      div_u, du_n1, du_n2, nx_spec, ny_spec, n_k, y_sp_st, z_off, nx, ny, &
+      nz, ax, bx, ay, by, az, bz) &
+      bind(c, name='x3d2_cuda_process_spectral_010_fw')
+      import :: c_int, dp
+      complex(dp), device, intent(inout) :: div_u(*)
+      real(dp), device, intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
+                                      bz(*)
+      integer(c_int), value :: du_n1, du_n2, nx_spec, ny_spec, n_k, &
+                               y_sp_st, z_off, nx, ny, nz
+    end function x3d2_cuda_process_spectral_010_fw
+
+    integer(c_int) function x3d2_cuda_process_spectral_010_bw( &
+      div_u, du_n1, du_n2, nx_spec, ny_spec, n_k, y_sp_st, z_off, nx, nz, &
+      ax, bx, ay, by, az, bz) &
+      bind(c, name='x3d2_cuda_process_spectral_010_bw')
+      import :: c_int, dp
+      complex(dp), device, intent(inout) :: div_u(*)
+      real(dp), device, intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
+                                      bz(*)
+      integer(c_int), value :: du_n1, du_n2, nx_spec, ny_spec, n_k, &
+                               y_sp_st, z_off, nx, nz
+    end function x3d2_cuda_process_spectral_010_bw
+
+    integer(c_int) function x3d2_cuda_process_spectral_010_poisson( &
+      div_u, du_n1, du_n2, a_re, a_im, a_n1, a_n2, a_n3, off, inc, &
+      nx_spec, n, n_k, z_off, nx, nz) &
+      bind(c, name='x3d2_cuda_process_spectral_010_poisson')
+      !! a_re and a_im are (a_n1, a_n2, a_n3, 5), rewritten in place; point
+      !! j (0-based) of the n-point system is y index inc*j + off.
+      import :: c_int, dp
+      complex(dp), device, intent(inout) :: div_u(*)
+      real(dp), device, intent(inout) :: a_re(*), a_im(*)
+      integer(c_int), value :: du_n1, du_n2, a_n1, a_n2, a_n3, off, inc, &
+                               nx_spec, n, n_k, z_off, nx, nz
+    end function x3d2_cuda_process_spectral_010_poisson
+
+    integer(c_int) function x3d2_cuda_process_spectral_fw( &
+      div_u, du_n1, du_n2, nx_spec, ny_spec, n_k, nx, ny, nz, ax, bx, az, &
+      bz) bind(c, name='x3d2_cuda_process_spectral_fw')
+      import :: c_int, dp
+      complex(dp), device, intent(inout) :: div_u(*)
+      real(dp), device, intent(in) :: ax(*), bx(*), az(*), bz(*)
+      integer(c_int), value :: du_n1, du_n2, nx_spec, ny_spec, n_k, nx, ny, &
+                               nz
+    end function x3d2_cuda_process_spectral_fw
+
+    integer(c_int) function x3d2_cuda_process_spectral_pair_fw( &
+      div_u, du_n1, du_n2, mirror, m_n1, m_n2, mirror_plane, p_n1, waves, &
+      w_n1, w_n2, nx_spec, ny_spec, n_k, y_sp_st, nx, nz, ay, by) &
+      bind(c, name='x3d2_cuda_process_spectral_pair_fw')
+      import :: c_int, dp
+      complex(dp), device, intent(inout) :: div_u(*)
+      complex(dp), device, intent(in) :: mirror(*), mirror_plane(*), waves(*)
+      real(dp), device, intent(in) :: ay(*), by(*)
+      integer(c_int), value :: du_n1, du_n2, m_n1, m_n2, p_n1, w_n1, w_n2, &
+                               nx_spec, ny_spec, n_k, y_sp_st, nx, nz
+    end function x3d2_cuda_process_spectral_pair_fw
+
+    integer(c_int) function x3d2_cuda_process_spectral_pair_bw( &
+      div_u, du_n1, du_n2, mirror, m_n1, m_n2, mirror_plane, p_n1, &
+      nx_spec, ny_spec, n_k, y_sp_st, nx, nz, ax, bx, ay, by, az, bz) &
+      bind(c, name='x3d2_cuda_process_spectral_pair_bw')
+      import :: c_int, dp
+      complex(dp), device, intent(inout) :: div_u(*)
+      complex(dp), device, intent(in) :: mirror(*), mirror_plane(*)
+      real(dp), device, intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
+                                      bz(*)
+      integer(c_int), value :: du_n1, du_n2, m_n1, m_n2, p_n1, nx_spec, &
+                               ny_spec, n_k, y_sp_st, nx, nz
+    end function x3d2_cuda_process_spectral_pair_bw
   end interface
 
 end module m_cuda_kernels_spectral

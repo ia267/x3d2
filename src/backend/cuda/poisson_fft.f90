@@ -16,8 +16,7 @@ module m_cuda_poisson_fft
 
   use m_cuda_allocator, only: cuda_field_t
   use m_cuda_sendrecv, only: default_stream
-  use m_cuda_spectral, only: process_spectral_000, process_spectral_010, &
-                             process_spectral_110_norm_z, &
+  use m_cuda_spectral, only: process_spectral_110_norm_z, &
                              process_spectral_110_x_pair_fw, &
                              process_spectral_110_y_pair_fw, &
                              process_spectral_110_poisson, &
@@ -25,13 +24,7 @@ module m_cuda_poisson_fft
                              process_spectral_110_x_pair_bw, &
                              process_spectral_110_x_pair_fw_mirror, &
                              process_spectral_110_x_pair_bw_mirror, &
-                             process_spectral_110_z_bw, &
-                             process_spectral_010_fw, &
-                             process_spectral_010_poisson, &
-                             process_spectral_010_bw, &
-                             process_spectral_fw, &
-                             process_spectral_pair_fw, &
-                             process_spectral_pair_bw
+                             process_spectral_110_z_bw
   use m_cuda_kernels_spectral, only: &
     x3d2_cuda_memcpy3d, x3d2_cuda_memcpy3d_transpose, &
     x3d2_cuda_memcpy3d_transpose_back, x3d2_cuda_transpose_xyz_to_zxy, &
@@ -41,7 +34,11 @@ module m_cuda_poisson_fft
     x3d2_cuda_unpack_010_yslab, x3d2_cuda_enforce_periodicity_x, &
     x3d2_cuda_undo_periodicity_x, x3d2_cuda_enforce_periodicity_y, &
     x3d2_cuda_undo_periodicity_y, x3d2_cuda_enforce_periodicity_xy, &
-    x3d2_cuda_undo_periodicity_xy, x3d2_cuda_pack_spectral_plane
+    x3d2_cuda_undo_periodicity_xy, x3d2_cuda_pack_spectral_plane, &
+    x3d2_cuda_process_spectral_000, x3d2_cuda_process_spectral_010, &
+    x3d2_cuda_process_spectral_010_fw, x3d2_cuda_process_spectral_010_bw, &
+    x3d2_cuda_process_spectral_010_poisson, x3d2_cuda_process_spectral_fw, &
+    x3d2_cuda_process_spectral_pair_fw, x3d2_cuda_process_spectral_pair_bw
   use m_logger, only: log_info, log_warn, abort_run, check_mpi, str
   use m_cuda_errors, only: check_cuda, check_cufft
 
@@ -1403,15 +1400,7 @@ contains
 
     type(cudaXtDesc), pointer :: descriptor
 
-    complex(dp), device, dimension(:, :, :), pointer :: c_dev
-    type(dim3) :: blocks, threads
-    integer :: tsize
-
-    ! tsize is different than SZ, because here we work on a 3D Cartesian
-    ! data structure, and free to specify any suitable thread/block size.
-    tsize = 16
-    blocks = dim3((self%ny_spec - 1)/tsize + 1, self%nz_spec, 1)
-    threads = dim3(tsize, 1, 1)
+    complex(dp), device, dimension(:, :, :), pointer, contiguous :: c_dev
 
     ! Get pointer to the appropriate FFT data storage
     if (self%use_cufftmp) then
@@ -1426,12 +1415,13 @@ contains
     end if
 
     ! Postprocess div_u in spectral space
-    call process_spectral_000<<<blocks, threads>>>( & !&
-      c_dev, self%waves_dev, self%nx_spec, self%ny_spec, self%sp_st(2), &
-      self%nx_glob, self%ny_glob, self%nz_glob, &
-      self%ax_dev, self%bx_dev, self%ay_dev, self%by_dev, &
-      self%az_dev, self%bz_dev &
-      )
+    call check_cuda(x3d2_cuda_process_spectral_000( &
+                    c_dev, size(c_dev, 1), size(c_dev, 2), self%waves_dev, &
+                    size(self%waves_dev, 1), size(self%waves_dev, 2), &
+                    self%nx_spec, self%ny_spec, self%nz_spec, self%sp_st(2), &
+                    self%nx_glob, self%ny_glob, self%nz_glob, &
+                    self%ax_dev, self%bx_dev, self%ay_dev, self%by_dev, &
+                    self%az_dev, self%bz_dev), 'process_spectral_000')
 
   end subroutine fft_postprocess_000_cuda
 
@@ -1442,9 +1432,7 @@ contains
 
     type(cudaXtDesc), pointer :: descriptor
 
-    complex(dp), device, dimension(:, :, :), pointer :: c_dev
-    type(dim3) :: blocks, threads
-    integer :: tsize
+    complex(dp), device, dimension(:, :, :), pointer, contiguous :: c_dev
 
     ! Get pointer to the appropriate FFT data storage
     if (self%use_cufftmp) then
@@ -1456,12 +1444,6 @@ contains
                        [self%nx_spec, self%ny_spec, self%nz_spec])
     end if
 
-    ! tsize is different than SZ, because here we work on a 3D Cartesian
-    ! data structure, and free to specify any suitable thread/block size.
-    tsize = 16
-    blocks = dim3((self%nx_spec - 1)/tsize + 1, self%nz_spec, 1)
-    threads = dim3(tsize, 1, 1)
-
     ! Note the spectral component names describe the 010 layout, so in
     ! the 100 case nx_spec counts Y (R2C) modes, ny_spec counts the local
     ! X modes, and sp_st(2) is the X mode offset. On a single rank the X
@@ -1471,14 +1453,16 @@ contains
     ! - Swap ax,bx <-> ay,by for wave coefficients
     ! - Use sp_st(2) for the dim2 offset (X modes after transpose)
     if (self%mesh%par%nproc == 1) then
-      call process_spectral_010<<<blocks, threads>>>( & !&
-        c_dev, self%waves_dev, &
-        self%nx_spec, self%ny_spec, self%sp_st(2), &
-        self%ny_glob, self%nx_glob, self%nz_glob, &  ! SWAP nx <-> ny
-        self%ay_dev, self%by_dev, &  ! dim1, periodic Y
-        self%ax_dev, self%bx_dev, &  ! dim2, non-periodic X
-        self%az_dev, self%bz_dev &   ! dim3, Z
-        )
+      call check_cuda(x3d2_cuda_process_spectral_010( &
+                      c_dev, size(c_dev, 1), size(c_dev, 2), self%waves_dev, &
+                      size(self%waves_dev, 1), size(self%waves_dev, 2), &
+                      self%nx_spec, self%ny_spec, self%nz_spec, self%sp_st(2), &
+                      self%ny_glob, self%nx_glob, &  ! SWAP nx <-> ny
+                      self%nz_glob, &
+                      self%ay_dev, self%by_dev, &  ! dim1, periodic Y
+                      self%ax_dev, self%bx_dev, &  ! dim2, non-periodic X
+                      self%az_dev, self%bz_dev), &  ! dim3, Z
+                      'process_spectral_010 (100)')
       return
     end if
 
@@ -1486,14 +1470,14 @@ contains
     ! mirror exchange, so the same work is staged across three launches.
     ! The same argument swap as above applies.
 
-    call postprocess_dim2_mirror(self, c_dev, blocks, threads, &
+    call postprocess_dim2_mirror(self, c_dev, &
                                  self%ny_glob, self%nx_glob, self%nz_glob, &  ! SWAP nx <-> ny
                                  self%ay_dev, self%by_dev, &  ! dim1, periodic Y
                                  self%ax_dev, self%bx_dev, &  ! dim2, non-periodic X
                                  self%az_dev, self%bz_dev)  ! dim3, Z
   end subroutine fft_postprocess_100_cuda
 
-  subroutine postprocess_dim2_mirror(self, c_dev, blocks, threads, &
+  subroutine postprocess_dim2_mirror(self, c_dev, &
                                      n1_glob, n2_glob, n3_glob, &
                                      a1_dev, b1_dev, a2_dev, b2_dev, &
                                      a3_dev, b3_dev)
@@ -1504,44 +1488,55 @@ contains
     implicit none
 
     class(cuda_poisson_fft_t) :: self
-    complex(dp), device, dimension(:, :, :), pointer, intent(inout) :: c_dev
-    type(dim3), intent(in) :: blocks, threads
+    complex(dp), device, dimension(:, :, :), pointer, contiguous, &
+      intent(inout) :: c_dev
     integer, intent(in) :: n1_glob, n2_glob, n3_glob
     real(dp), device, dimension(:), intent(in) :: a1_dev, b1_dev, a2_dev, &
                                                   b2_dev, a3_dev, b3_dev
 
     ! Stage 1: normalisation, then the dim1 (R2C) and dim3 postprocess
-    call process_spectral_fw<<<blocks, threads>>>( & !&
-      c_dev, self%nx_spec, self%ny_spec, &
-      n1_glob, n2_glob, n3_glob, &
-      a1_dev, b1_dev, &  ! dim1 coefficients
-      a3_dev, b3_dev &   ! dim3 coefficients
-      )
+    call check_cuda(x3d2_cuda_process_spectral_fw( &
+                    c_dev, size(c_dev, 1), size(c_dev, 2), &
+                    self%nx_spec, self%ny_spec, self%nz_spec, &
+                    n1_glob, n2_glob, n3_glob, &
+                    a1_dev, b1_dev, &  ! dim1 coefficients
+                    a3_dev, b3_dev), &  ! dim3 coefficients
+                    'process_spectral_fw')
 
     ! Fetch the dim2 pairing partners that live on other ranks
     call self%exchange_dim2_mirror(c_dev)
 
     ! Stage 2: dim2 paired split (forward), then the Poisson solve
-    call process_spectral_pair_fw<<<blocks, threads>>>( & !&
-      c_dev, self%c_mirror_dev, self%c_plane_recv_dev, self%waves_dev, &
-      self%nx_spec, self%ny_spec, self%sp_st(2), &  ! dims and dim2 offset
-      n1_glob, n3_glob, &
-      a2_dev, b2_dev &  ! dim2 coefficients
-      )
+    call check_cuda(x3d2_cuda_process_spectral_pair_fw( &
+                    c_dev, size(c_dev, 1), size(c_dev, 2), &
+                    self%c_mirror_dev, size(self%c_mirror_dev, 1), &
+                    size(self%c_mirror_dev, 2), &
+                    self%c_plane_recv_dev, size(self%c_plane_recv_dev, 1), &
+                    self%waves_dev, size(self%waves_dev, 1), &
+                    size(self%waves_dev, 2), &
+                    self%nx_spec, self%ny_spec, self%nz_spec, &
+                    self%sp_st(2), &  ! dim2 offset
+                    n1_glob, n3_glob, &
+                    a2_dev, b2_dev), &  ! dim2 coefficients
+                    'process_spectral_pair_fw')
 
     ! Stage 2 rewrote every mode, so the mirror is stale and is refreshed
     call self%exchange_dim2_mirror(c_dev)
 
     ! Stage 3: dim2 paired recombination (backward), then the dim1 and dim3
     ! postprocess
-    call process_spectral_pair_bw<<<blocks, threads>>>( & !&
-      c_dev, self%c_mirror_dev, self%c_plane_recv_dev, &
-      self%nx_spec, self%ny_spec, self%sp_st(2), &  ! dims and dim2 offset
-      n1_glob, n3_glob, &
-      a1_dev, b1_dev, &  ! dim1 coefficients
-      a2_dev, b2_dev, &  ! dim2 coefficients
-      a3_dev, b3_dev &   ! dim3 coefficients
-      )
+    call check_cuda(x3d2_cuda_process_spectral_pair_bw( &
+                    c_dev, size(c_dev, 1), size(c_dev, 2), &
+                    self%c_mirror_dev, size(self%c_mirror_dev, 1), &
+                    size(self%c_mirror_dev, 2), &
+                    self%c_plane_recv_dev, size(self%c_plane_recv_dev, 1), &
+                    self%nx_spec, self%ny_spec, self%nz_spec, &
+                    self%sp_st(2), &  ! dim2 offset
+                    n1_glob, n3_glob, &
+                    a1_dev, b1_dev, &  ! dim1 coefficients
+                    a2_dev, b2_dev, &  ! dim2 coefficients
+                    a3_dev, b3_dev), &  ! dim3 coefficients
+                    'process_spectral_pair_bw')
   end subroutine postprocess_dim2_mirror
 
   subroutine exchange_dim2_mirror(self, c_dev)
@@ -1638,17 +1633,10 @@ contains
 
     type(cudaXtDesc), pointer :: descriptor
 
-    complex(dp), device, dimension(:, :, :), pointer :: c_dev
+    complex(dp), device, dimension(:, :, :), pointer, contiguous :: c_dev
     real(dp), device, dimension(:, :, :), pointer :: r_yslab, r_zslab
-    type(dim3) :: blocks, threads
-    integer :: tsize, off, inc
-    integer :: ny_solve, y_st_solve, z_off, nz_l
-
-    ! tsize is different than SZ, because here we work on a 3D Cartesian
-    ! data structure, and free to specify any suitable thread/block size.
-    tsize = 16
-    blocks = dim3((self%nx_spec - 1)/tsize + 1, self%nz_spec, 1)
-    threads = dim3(tsize, 1, 1)
+    integer :: off, inc
+    integer :: ny_solve, y_st_solve, z_off, nz_l, n_k
 
     ! Get pointer to the appropriate FFT data storage
     if (self%use_cufftmp) then
@@ -1664,18 +1652,19 @@ contains
 
     ! Postprocess div_u in spectral space
     if (.not. self%stretched_y .and. self%mesh%par%nproc == 1) then
-      call process_spectral_010<<<blocks, threads>>>( & !&
-        c_dev, self%waves_dev, self%nx_spec, self%ny_spec, self%sp_st(2), &
-        self%nx_glob, self%ny_glob, self%nz_glob, &
-        self%ax_dev, self%bx_dev, self%ay_dev, self%by_dev, &
-        self%az_dev, self%bz_dev &
-        )
+      call check_cuda(x3d2_cuda_process_spectral_010( &
+                      c_dev, size(c_dev, 1), size(c_dev, 2), self%waves_dev, &
+                      size(self%waves_dev, 1), size(self%waves_dev, 2), &
+                      self%nx_spec, self%ny_spec, self%nz_spec, self%sp_st(2), &
+                      self%nx_glob, self%ny_glob, self%nz_glob, &
+                      self%ax_dev, self%bx_dev, self%ay_dev, self%by_dev, &
+                      self%az_dev, self%bz_dev), 'process_spectral_010')
     else if (.not. self%stretched_y) then
       ! On multiple ranks the y paired split reaches its partner through a
       ! mirror exchange, so the same work is staged across three launches.
       ! The staged kernels take the dim1, dim2, dim3 order, which for the
       ! 010 case is x, y, z.
-      call postprocess_dim2_mirror(self, c_dev, blocks, threads, &
+      call postprocess_dim2_mirror(self, c_dev, &
                                    self%nx_glob, self%ny_glob, self%nz_glob, &
                                    self%ax_dev, self%bx_dev, &  ! dim1, X
                                    self%ay_dev, self%by_dev, &  ! dim2, Y
@@ -1684,6 +1673,7 @@ contains
       ny_solve = self%ny_spec
       y_st_solve = self%sp_st(2)
       z_off = 0
+      n_k = self%nz_spec
 
       ! On multiple ranks each rank holds a y-slab, but the stretched y
       ! system couples the whole y line. Move the spectral field to the
@@ -1704,15 +1694,15 @@ contains
                          [self%nx_spec, self%ny_glob, nz_l])
         ny_solve = self%ny_glob
         y_st_solve = 0
-        blocks = dim3((self%nx_spec - 1)/tsize + 1, nz_l, 1)
+        n_k = nz_l
       end if
 
-      call process_spectral_010_fw<<<blocks, threads>>>( & !&
-        c_dev, self%nx_spec, ny_solve, y_st_solve, z_off, &
-        self%nx_glob, self%ny_glob, self%nz_glob, &
-        self%ax_dev, self%bx_dev, self%ay_dev, self%by_dev, &
-        self%az_dev, self%bz_dev &
-        )
+      call check_cuda(x3d2_cuda_process_spectral_010_fw( &
+                      c_dev, size(c_dev, 1), size(c_dev, 2), &
+                      self%nx_spec, ny_solve, n_k, y_st_solve, z_off, &
+                      self%nx_glob, self%ny_glob, self%nz_glob, &
+                      self%ax_dev, self%bx_dev, self%ay_dev, self%by_dev, &
+                      self%az_dev, self%bz_dev), 'process_spectral_010_fw')
 
       ! if stretching in y is 'centred' or 'top-bottom'
       if (self%stretched_y_sym) then
@@ -1731,18 +1721,24 @@ contains
         ! start from the first odd entry and continue with odd ones
         off = 0
         inc = 2
-        call process_spectral_010_poisson<<<blocks, threads>>>( & !&
-          c_dev, self%a_odd_re_dev, self%a_odd_im_dev, off, inc, &
-          self%nx_spec, ny_solve/2, z_off, &
-          self%nx_glob, self%ny_glob, self%nz_glob &
-          )
+        call check_cuda(x3d2_cuda_process_spectral_010_poisson( &
+                        c_dev, size(c_dev, 1), size(c_dev, 2), &
+                        self%a_odd_re_dev, self%a_odd_im_dev, &
+                        size(self%a_odd_re_dev, 1), &
+                        size(self%a_odd_re_dev, 2), &
+                        size(self%a_odd_re_dev, 3), off, inc, &
+                        self%nx_spec, ny_solve/2, n_k, z_off, self%nx_glob, &
+                        self%nz_glob), 'process_spectral_010_poisson (odd)')
         ! start from the first even entry and continue with even ones
         off = 1
-        call process_spectral_010_poisson<<<blocks, threads>>>( & !&
-          c_dev, self%a_even_re_dev, self%a_even_im_dev, off, inc, &
-          self%nx_spec, ny_solve/2, z_off, &
-          self%nx_glob, self%ny_glob, self%nz_glob &
-          )
+        call check_cuda(x3d2_cuda_process_spectral_010_poisson( &
+                        c_dev, size(c_dev, 1), size(c_dev, 2), &
+                        self%a_even_re_dev, self%a_even_im_dev, &
+                        size(self%a_even_re_dev, 1), &
+                        size(self%a_even_re_dev, 2), &
+                        size(self%a_even_re_dev, 3), off, inc, &
+                        self%nx_spec, ny_solve/2, n_k, z_off, self%nx_glob, &
+                        self%nz_glob), 'process_spectral_010_poisson (even)')
       !! if stretching in y is 'bottom'
       else
         ! copy from host to device if lowmem else from device stores
@@ -1756,19 +1752,21 @@ contains
         ! start from the first entry and increment 1
         off = 0
         inc = 1
-        call process_spectral_010_poisson<<<blocks, threads>>>( & !&
-          c_dev, self%a_re_dev, self%a_im_dev, off, inc, &
-          self%nx_spec, ny_solve, z_off, &
-          self%nx_glob, self%ny_glob, self%nz_glob &
-          )
+        call check_cuda(x3d2_cuda_process_spectral_010_poisson( &
+                        c_dev, size(c_dev, 1), size(c_dev, 2), &
+                        self%a_re_dev, self%a_im_dev, &
+                        size(self%a_re_dev, 1), size(self%a_re_dev, 2), &
+                        size(self%a_re_dev, 3), off, inc, &
+                        self%nx_spec, ny_solve, n_k, z_off, self%nx_glob, &
+                        self%nz_glob), 'process_spectral_010_poisson')
       end if
 
-      call process_spectral_010_bw<<<blocks, threads>>>( & !&
-        c_dev, self%nx_spec, ny_solve, y_st_solve, z_off, &
-        self%nx_glob, self%ny_glob, self%nz_glob, &
-        self%ax_dev, self%bx_dev, self%ay_dev, self%by_dev, &
-        self%az_dev, self%bz_dev &
-        )
+      call check_cuda(x3d2_cuda_process_spectral_010_bw( &
+                      c_dev, size(c_dev, 1), size(c_dev, 2), &
+                      self%nx_spec, ny_solve, n_k, y_st_solve, z_off, &
+                      self%nx_glob, self%nz_glob, &
+                      self%ax_dev, self%bx_dev, self%ay_dev, self%by_dev, &
+                      self%az_dev, self%bz_dev), 'process_spectral_010_bw')
 
       ! Move the solution back to the y-slab in the descriptor
       if (self%mesh%par%nproc > 1) then

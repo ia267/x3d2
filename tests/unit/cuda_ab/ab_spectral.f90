@@ -11,6 +11,13 @@ module m_cuda_ab_spectral
   !! with a by-reference size dummy, passes the size itself instead of its
   !! address in the kernel argument array of a legacy launch, and the
   !! launch segfaults in the driver.
+  !!
+  !! Post-processing: the wave numbers carry exact zeros, values below
+  !! and just above eps_wave and negative values, so every branch of the
+  !! Poisson divide is taken; the slabs carry y and z offsets so the sign
+  !! flips, the self paired mode and the Nyquist zeroing are all reached.
+  !! The pentadiagonal solve updates its matrices in place, and those are
+  !! compared too.
   use cudafor
 
   use m_common, only: dp
@@ -24,7 +31,11 @@ module m_cuda_ab_spectral
     x3d2_cuda_unpack_010_yslab, x3d2_cuda_enforce_periodicity_x, &
     x3d2_cuda_undo_periodicity_x, x3d2_cuda_enforce_periodicity_y, &
     x3d2_cuda_undo_periodicity_y, x3d2_cuda_enforce_periodicity_xy, &
-    x3d2_cuda_undo_periodicity_xy, x3d2_cuda_pack_spectral_plane
+    x3d2_cuda_undo_periodicity_xy, x3d2_cuda_pack_spectral_plane, &
+    x3d2_cuda_process_spectral_000, x3d2_cuda_process_spectral_010, &
+    x3d2_cuda_process_spectral_010_fw, x3d2_cuda_process_spectral_010_bw, &
+    x3d2_cuda_process_spectral_010_poisson, x3d2_cuda_process_spectral_fw, &
+    x3d2_cuda_process_spectral_pair_fw, x3d2_cuda_process_spectral_pair_bw
   use m_legacy_cuda_spectral, only: &
     legacy_memcpy3d => memcpy3D, &
     legacy_memcpy3d_transpose => memcpy3D_with_transpose, &
@@ -43,7 +54,15 @@ module m_cuda_ab_spectral
     legacy_undo_periodicity_y => undo_periodicity_y, &
     legacy_enforce_periodicity_xy => enforce_periodicity_xy, &
     legacy_undo_periodicity_xy => undo_periodicity_xy, &
-    legacy_pack_spectral_plane => pack_spectral_plane
+    legacy_pack_spectral_plane => pack_spectral_plane, &
+    legacy_process_spectral_000 => process_spectral_000, &
+    legacy_process_spectral_010 => process_spectral_010, &
+    legacy_process_spectral_010_fw => process_spectral_010_fw, &
+    legacy_process_spectral_010_bw => process_spectral_010_bw, &
+    legacy_process_spectral_010_poisson => process_spectral_010_poisson, &
+    legacy_process_spectral_fw => process_spectral_fw, &
+    legacy_process_spectral_pair_fw => process_spectral_pair_fw, &
+    legacy_process_spectral_pair_bw => process_spectral_pair_bw
   use m_cuda_ab_util, only: fill_random, compare
 
   implicit none
@@ -52,6 +71,8 @@ module m_cuda_ab_spectral
   public :: ab_spectral
 
   real(dp), parameter :: junk = 1.e6_dp
+  !> Length of every coefficient array, longer than any index into it
+  integer, parameter :: n_coef = 64
 
 contains
 
@@ -64,6 +85,20 @@ contains
     call periodicity_cases(13, 37, 5)
     call periodicity_cases(12, 36, 4)
     call plane_case(13, 5)
+    call postprocess_000_case(12, 40, 6, 37, 3)
+    call postprocess_000_case(13, 36, 5, 36, 0)
+    call postprocess_010_case(40, 37, 6, 0)
+    call postprocess_010_case(40, 36, 5, 3)
+    call postprocess_010_slab_case(40, 37, 8, 8, 0, 0)
+    call postprocess_010_slab_case(40, 36, 8, 4, 4, 3)
+    call poisson_010_case(40, 12, 8, 8, 0, 0, 2)
+    call poisson_010_case(40, 12, 8, 8, 0, 1, 2)
+    call poisson_010_case(40, 12, 8, 8, 0, 0, 1)
+    call poisson_010_case(40, 12, 8, 4, 2, 0, 2)
+    call poisson_010_case(40, 12, 8, 4, 2, 1, 2)
+    call poisson_010_case(40, 13, 8, 4, 4, 0, 1)
+    call staged_case(40, 19, 6, 0)
+    call staged_case(40, 18, 5, 4)
   end subroutine ab_spectral
 
   subroutine copy_cases(nx, ny, nz)
@@ -346,6 +381,272 @@ contains
     call compare_cplx('spectral: pack_spectral_plane', pref_d, pnew_d, &
                       size(pref_d))
   end subroutine plane_case
+
+  subroutine random_cplx(c_d, n1, n2, n3, seed)
+    !! Random complex field, every entry (padding included) filled
+    complex(dp), device, allocatable, intent(out) :: c_d(:, :, :)
+    integer, value :: n1, n2, n3, seed
+
+    real(dp), allocatable :: re(:, :, :), im(:, :, :)
+
+    allocate (re(n1, n2, n3), im(n1, n2, n3))
+    call fill_random(re, size(re), seed)
+    call fill_random(im, size(im), seed + 1)
+    allocate (c_d(n1, n2, n3))
+    c_d = cmplx(re, im, kind=dp)
+  end subroutine random_cplx
+
+  subroutine random_waves(w_d, n1, n2, n3, seed)
+    !! Wave numbers, mostly well away from zero, with a sprinkling of
+    !! exact zeros, values below and just above eps and negative values.
+    complex(dp), device, allocatable, intent(out) :: w_d(:, :, :)
+    integer, value :: n1, n2, n3, seed
+
+    real(dp), allocatable :: re(:, :, :), im(:, :, :)
+    real(dp) :: eps
+    integer :: i, j, k, l
+
+    eps = epsilon(1._dp)
+    allocate (re(n1, n2, n3), im(n1, n2, n3))
+    call fill_random(re, size(re), seed)
+    call fill_random(im, size(im), seed + 1)
+    re = abs(re) + 0.25_dp
+    im = abs(im) + 0.25_dp
+    do k = 1, n3
+      do j = 1, n2
+        do i = 1, n1
+          l = i + n1*(j - 1 + n2*(k - 1))
+          if (mod(l, 7) == 0) re(i, j, k) = 0._dp
+          if (mod(l, 11) == 0) im(i, j, k) = 0.5_dp*eps
+          if (mod(l, 13) == 0) re(i, j, k) = -0.5_dp
+          if (mod(l, 17) == 0) im(i, j, k) = -0.25_dp*eps
+          if (mod(l, 19) == 0) re(i, j, k) = 2._dp*eps
+          if (mod(l, 23) == 0) im(i, j, k) = -0.75_dp
+        end do
+      end do
+    end do
+    allocate (w_d(n1, n2, n3))
+    w_d = cmplx(re, im, kind=dp)
+  end subroutine random_waves
+
+  subroutine random_coeffs(ax, bx, ay, by, az, bz, seed)
+    real(dp), device, allocatable, intent(out) :: ax(:), bx(:), ay(:), &
+                                                  by(:), az(:), bz(:)
+    integer, value :: seed
+
+    real(dp) :: h(n_coef, 6)
+
+    call fill_random(h, size(h), seed)
+    allocate (ax(n_coef), bx(n_coef), ay(n_coef), by(n_coef), az(n_coef), &
+              bz(n_coef))
+    ax = h(:, 1); bx = h(:, 2); ay = h(:, 3)
+    by = h(:, 4); az = h(:, 5); bz = h(:, 6)
+  end subroutine random_coeffs
+
+  subroutine postprocess_000_case(nx, ny, nz, ny_spec, y_sp_st)
+    !! process_spectral_000 on a y slab starting at y_sp_st
+    integer, value :: nx, ny, nz, ny_spec, y_sp_st
+
+    complex(dp), device, allocatable :: ref_d(:, :, :), new_d(:, :, :), &
+                                        w_d(:, :, :)
+    real(dp), device, allocatable :: ax(:), bx(:), ay(:), by(:), az(:), bz(:)
+    integer :: nx_spec
+
+    nx_spec = nx/2 + 1
+    call random_cplx(ref_d, nx_spec + 2, ny_spec + 1, nz + 1, 301)
+    allocate (new_d, mold=ref_d)
+    new_d = ref_d
+    call random_waves(w_d, nx_spec + 1, ny_spec + 2, nz, 311)
+    call random_coeffs(ax, bx, ay, by, az, bz, 321)
+
+    call legacy_process_spectral_000<<<dim3((ny_spec - 1)/16 + 1, nz, 1), & !&
+                                       16>>>(ref_d, w_d, nx_spec, ny_spec, &
+                                             y_sp_st, nx, ny, nz, ax, bx, &
+                                             ay, by, az, bz)
+    call check_cuda(x3d2_cuda_process_spectral_000( &
+                    new_d, size(new_d, 1), size(new_d, 2), w_d, &
+                    size(w_d, 1), size(w_d, 2), nx_spec, ny_spec, nz, &
+                    y_sp_st, nx, ny, nz, ax, bx, ay, by, az, bz), &
+                    'x3d2_cuda_process_spectral_000')
+    call compare_cplx('spectral: process_spectral_000', ref_d, new_d, &
+                      size(ref_d))
+  end subroutine postprocess_000_case
+
+  subroutine postprocess_010_case(nx, ny_spec, nz, y_sp_st)
+    !! process_spectral_010, the single rank kernel (also the 100 case)
+    integer, value :: nx, ny_spec, nz, y_sp_st
+
+    complex(dp), device, allocatable :: ref_d(:, :, :), new_d(:, :, :), &
+                                        w_d(:, :, :)
+    real(dp), device, allocatable :: ax(:), bx(:), ay(:), by(:), az(:), bz(:)
+    integer :: nx_spec, ny
+
+    nx_spec = nx/2 + 1
+    ny = ny_spec + y_sp_st
+    call random_cplx(ref_d, nx_spec + 2, ny_spec + 1, nz + 1, 331)
+    allocate (new_d, mold=ref_d)
+    new_d = ref_d
+    call random_waves(w_d, nx_spec + 1, ny_spec + 2, nz, 341)
+    call random_coeffs(ax, bx, ay, by, az, bz, 351)
+
+    call legacy_process_spectral_010<<<dim3((nx_spec - 1)/16 + 1, nz, 1), & !&
+                                       16>>>(ref_d, w_d, nx_spec, ny_spec, &
+                                             y_sp_st, nx, ny, nz, ax, bx, &
+                                             ay, by, az, bz)
+    call check_cuda(x3d2_cuda_process_spectral_010( &
+                    new_d, size(new_d, 1), size(new_d, 2), w_d, &
+                    size(w_d, 1), size(w_d, 2), nx_spec, ny_spec, nz, &
+                    y_sp_st, nx, ny, nz, ax, bx, ay, by, az, bz), &
+                    'x3d2_cuda_process_spectral_010')
+    call compare_cplx('spectral: process_spectral_010', ref_d, new_d, &
+                      size(ref_d))
+  end subroutine postprocess_010_case
+
+  subroutine postprocess_010_slab_case(nx, ny_spec, nz, n_k, z_off, &
+                                       y_sp_st)
+    !! process_spectral_010_fw then _bw on a z block starting at z_off
+    integer, value :: nx, ny_spec, nz, n_k, z_off, y_sp_st
+
+    complex(dp), device, allocatable :: ref_d(:, :, :), new_d(:, :, :)
+    real(dp), device, allocatable :: ax(:), bx(:), ay(:), by(:), az(:), bz(:)
+    integer :: nx_spec, ny
+
+    nx_spec = nx/2 + 1
+    ny = ny_spec + y_sp_st
+    call random_cplx(ref_d, nx_spec + 2, ny_spec + 1, n_k + 1, 361)
+    allocate (new_d, mold=ref_d)
+    new_d = ref_d
+    call random_coeffs(ax, bx, ay, by, az, bz, 371)
+
+    call legacy_process_spectral_010_fw<<<dim3((nx_spec - 1)/16 + 1, & !&
+                                               n_k, 1), 16>>>( &
+      ref_d, nx_spec, ny_spec, y_sp_st, z_off, nx, ny, nz, ax, bx, ay, by, &
+      az, bz)
+    call check_cuda(x3d2_cuda_process_spectral_010_fw( &
+                    new_d, size(new_d, 1), size(new_d, 2), nx_spec, &
+                    ny_spec, n_k, y_sp_st, z_off, nx, ny, nz, ax, bx, ay, &
+                    by, az, bz), 'x3d2_cuda_process_spectral_010_fw')
+    call compare_cplx('spectral: process_spectral_010_fw', ref_d, new_d, &
+                      size(ref_d))
+
+    call legacy_process_spectral_010_bw<<<dim3((nx_spec - 1)/16 + 1, & !&
+                                               n_k, 1), 16>>>( &
+      ref_d, nx_spec, ny_spec, y_sp_st, z_off, nx, ny, nz, ax, bx, ay, by, &
+      az, bz)
+    call check_cuda(x3d2_cuda_process_spectral_010_bw( &
+                    new_d, size(new_d, 1), size(new_d, 2), nx_spec, &
+                    ny_spec, n_k, y_sp_st, z_off, nx, nz, ax, bx, ay, by, &
+                    az, bz), 'x3d2_cuda_process_spectral_010_bw')
+    call compare_cplx('spectral: process_spectral_010_bw', ref_d, new_d, &
+                      size(ref_d))
+  end subroutine postprocess_010_slab_case
+
+  subroutine poisson_010_case(nx, ny, nz, n_k, z_off, off, inc)
+    !! process_spectral_010_poisson: the odd (off 0) and even (off 1)
+    !! sweeps of the symmetric case with inc 2, and the full sweep with
+    !! inc 1. Zero and tiny diagonals take the eps guarded branches.
+    integer, value :: nx, ny, nz, n_k, z_off, off, inc
+
+    complex(dp), device, allocatable :: ref_d(:, :, :), new_d(:, :, :)
+    real(dp), allocatable :: a(:, :, :, :)
+    real(dp), device, allocatable :: re_ref(:, :, :, :), im_ref(:, :, :, :), &
+                                     re_new(:, :, :, :), im_new(:, :, :, :)
+    integer :: nx_spec, n
+
+    nx_spec = nx/2 + 1
+    n = ny
+    if (inc == 2) n = ny/2
+    call random_cplx(ref_d, nx_spec + 2, ny + 1, n_k + 1, 381 + off)
+    allocate (new_d, mold=ref_d)
+    new_d = ref_d
+
+    allocate (a(nx_spec + 1, n + 1, n_k + 1, 5))
+    call fill_random(a, size(a), 391 + off)
+    a(:, :, :, 3) = a(:, :, :, 3) + 2.5_dp
+    a(2, 1, 1, 3) = 0._dp
+    a(3, n - 1, 1, 3) = 0._dp
+    a(4, 2, 2, 3) = 0.25_dp*epsilon(1._dp)
+    allocate (re_ref, source=a)
+    allocate (re_new, source=a)
+    call fill_random(a, size(a), 393 + off)
+    a(:, :, :, 3) = a(:, :, :, 3) - 2.5_dp
+    a(5, 1, 1, 3) = 0._dp
+    a(6, n - 1, 2, 3) = -0.5_dp*epsilon(1._dp)
+    allocate (im_ref, source=a)
+    allocate (im_new, source=a)
+
+    call legacy_process_spectral_010_poisson<<<dim3((nx_spec - 1)/16 + 1, & !&
+                                                    n_k, 1), 16>>>( &
+      ref_d, re_ref, im_ref, off, inc, nx_spec, n, z_off, nx, ny, nz)
+    call check_cuda(x3d2_cuda_process_spectral_010_poisson( &
+                    new_d, size(new_d, 1), size(new_d, 2), re_new, im_new, &
+                    size(re_new, 1), size(re_new, 2), size(re_new, 3), &
+                    off, inc, nx_spec, n, n_k, z_off, nx, nz), &
+                    'x3d2_cuda_process_spectral_010_poisson')
+    call compare_cplx('spectral: process_spectral_010_poisson', ref_d, &
+                      new_d, size(ref_d))
+    call compare('spectral: process_spectral_010_poisson a_re', re_ref, &
+                 re_new, size(re_ref))
+    call compare('spectral: process_spectral_010_poisson a_im', im_ref, &
+                 im_new, size(im_ref))
+  end subroutine poisson_010_case
+
+  subroutine staged_case(nx, ny_spec, nz, y_sp_st)
+    !! The three staged launches of the dim2 mirror postprocess. With
+    !! y_sp_st = 0 the slab holds global mode 1, which is left alone.
+    integer, value :: nx, ny_spec, nz, y_sp_st
+
+    complex(dp), device, allocatable :: ref_d(:, :, :), new_d(:, :, :), &
+                                        w_d(:, :, :), m_d(:, :, :), &
+                                        mp_d(:, :, :)
+    real(dp), device, allocatable :: ax(:), bx(:), ay(:), by(:), az(:), bz(:)
+    integer :: nx_spec, ny
+
+    nx_spec = nx/2 + 1
+    ny = 2*ny_spec
+    call random_cplx(ref_d, nx_spec + 2, ny_spec + 1, nz + 1, 401)
+    allocate (new_d, mold=ref_d)
+    new_d = ref_d
+    call random_cplx(m_d, nx_spec + 1, ny_spec + 2, nz + 1, 411)
+    call random_cplx(mp_d, nx_spec + 2, nz + 1, 1, 421)
+    call random_waves(w_d, nx_spec + 1, ny_spec + 2, nz, 431)
+    call random_coeffs(ax, bx, ay, by, az, bz, 441)
+
+    call legacy_process_spectral_fw<<<dim3((nx_spec - 1)/16 + 1, nz, 1), & !&
+                                      16>>>(ref_d, nx_spec, ny_spec, nx, ny, &
+                                            nz, ax, bx, az, bz)
+    call check_cuda(x3d2_cuda_process_spectral_fw( &
+                    new_d, size(new_d, 1), size(new_d, 2), nx_spec, &
+                    ny_spec, nz, nx, ny, nz, ax, bx, az, bz), &
+                    'x3d2_cuda_process_spectral_fw')
+    call compare_cplx('spectral: process_spectral_fw', ref_d, new_d, &
+                      size(ref_d))
+
+    call legacy_process_spectral_pair_fw<<<dim3((nx_spec - 1)/16 + 1, & !&
+                                                nz, 1), 16>>>( &
+      ref_d, m_d, mp_d(:, :, 1), w_d, nx_spec, ny_spec, y_sp_st, nx, nz, &
+      ay, by)
+    call check_cuda(x3d2_cuda_process_spectral_pair_fw( &
+                    new_d, size(new_d, 1), size(new_d, 2), m_d, &
+                    size(m_d, 1), size(m_d, 2), mp_d, size(mp_d, 1), w_d, &
+                    size(w_d, 1), size(w_d, 2), nx_spec, ny_spec, nz, &
+                    y_sp_st, nx, nz, ay, by), &
+                    'x3d2_cuda_process_spectral_pair_fw')
+    call compare_cplx('spectral: process_spectral_pair_fw', ref_d, new_d, &
+                      size(ref_d))
+
+    call legacy_process_spectral_pair_bw<<<dim3((nx_spec - 1)/16 + 1, & !&
+                                                nz, 1), 16>>>( &
+      ref_d, m_d, mp_d(:, :, 1), nx_spec, ny_spec, y_sp_st, nx, nz, ax, bx, &
+      ay, by, az, bz)
+    call check_cuda(x3d2_cuda_process_spectral_pair_bw( &
+                    new_d, size(new_d, 1), size(new_d, 2), m_d, &
+                    size(m_d, 1), size(m_d, 2), mp_d, size(mp_d, 1), &
+                    nx_spec, ny_spec, nz, y_sp_st, nx, nz, ax, bx, ay, by, &
+                    az, bz), 'x3d2_cuda_process_spectral_pair_bw')
+    call compare_cplx('spectral: process_spectral_pair_bw', ref_d, new_d, &
+                      size(ref_d))
+  end subroutine staged_case
 
   subroutine compare_cplx(name, ref_d, new_d, n)
     !! Bitwise comparison of n complex values, as 2n reals
