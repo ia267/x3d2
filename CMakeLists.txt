@@ -127,6 +127,105 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
   if(NOT BACKEND_ARCH MATCHES "^cc[0-9]+$")
     message(FATAL_ERROR "For Nvidia GPU, BACKEND_ARCH must be specified as ccXX")
   endif()
+
+  # The GPU kernels are CUDA C++ (backend/cuda/kernels/*.cu), built by the
+  # nvcc of the NVHPC install whose nvfortran builds the host code.
+  if(CMAKE_VERSION VERSION_LESS 3.18)
+    message(FATAL_ERROR "The CUDA backend needs CMake 3.18 or newer")
+  endif()
+  string(REGEX REPLACE "^cc" "" X3D2_CUDA_ARCH "${BACKEND_ARCH}")
+  set(CMAKE_CUDA_ARCHITECTURES ${X3D2_CUDA_ARCH})
+  set(CMAKE_CUDA_STANDARD 17)
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+  set(CMAKE_CUDA_FLAGS_RELEASE "-O3")
+  # At -O0 (the Fortran Debug flags) nvfortran contracts nothing into FMAs,
+  # while nvcc still does: turn contraction off to keep Debug results those
+  # of the CUDA Fortran kernels. Release contracts on both sides.
+  # X3D2_NO_FMAD tells the kernels' explicit FMAs (fmadd in common.cuh) to
+  # follow suit.
+  set(CMAKE_CUDA_FLAGS_DEBUG "-g --fmad=false -DX3D2_NO_FMAD")
+  # nvfortran compiles CUDA Fortran device code with single precision
+  # denormals flushed to zero in every build type (-g -O0 included); nvcc
+  # keeps them unless told otherwise. Match it so the C++ kernels give the
+  # results of the kernels they replace. Double precision never flushes.
+  string(APPEND CMAKE_CUDA_FLAGS " --ftz=true")
+  # nvcc's host compiler is the C++ compiler, not the first g++ on PATH (an
+  # NVHPC module can put its own, newer GCC there). It must be in the cache:
+  # CMake's CUDA compiler check, run by enable_language, reads it from there.
+  if(NOT DEFINED CMAKE_CUDA_HOST_COMPILER AND NOT DEFINED ENV{CUDAHOSTCXX})
+    set(CMAKE_CUDA_HOST_COMPILER "${CMAKE_CXX_COMPILER}" CACHE FILEPATH
+        "Host compiler for nvcc")
+  endif()
+  # nvcc comes from a CUDA toolkit bundled with the NVHPC install of
+  # nvfortran: BACKEND_CUDA_VERSION when set, else the newest bundled one.
+  # NVHPC's compilers/bin/nvcc is not used: it picks the toolkit from the
+  # installed driver and, given a driver newer than every bundled toolkit,
+  # falls back to an older one (CUDA 11.8 for NVHPC 25.3 on a CUDA 13
+  # driver), which cannot parse current glibc headers.
+  # The install is that of the Fortran compiler, not of the first nvfortran
+  # on PATH, and the compiler may be an MPI wrapper whose nvfortran is
+  # resolved only at run time: ask the compiler which rcfile it reads.
+  if(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
+    execute_process(COMMAND "${CMAKE_Fortran_COMPILER}" -dryrun -V
+                    OUTPUT_VARIABLE _nvhpc_dryrun
+                    ERROR_VARIABLE _nvhpc_dryrun)
+    string(REGEX MATCH "rcfile ([^\n]*)/compilers/bin/[.]nvfortranrc" _m
+           "${_nvhpc_dryrun}")
+    if(_m)
+      get_filename_component(_nvhpc_root "${CMAKE_MATCH_1}" REALPATH)
+      file(GLOB _nvhpc_nvccs "${_nvhpc_root}/cuda/*/bin/nvcc")
+      set(_nvcc "")
+      set(_nvcc_version "0")
+      foreach(_candidate IN LISTS _nvhpc_nvccs)
+        string(REGEX MATCH "/cuda/([0-9]+[.][0-9]+)/bin/nvcc$" _m
+               "${_candidate}")
+        if(NOT _m)
+          continue()
+        endif()
+        set(_v "${CMAKE_MATCH_1}")
+        if("${BACKEND_CUDA_VERSION}" STREQUAL "")
+          if(_v VERSION_GREATER _nvcc_version)
+            set(_nvcc "${_candidate}")
+            set(_nvcc_version "${_v}")
+          endif()
+        elseif(_v VERSION_EQUAL BACKEND_CUDA_VERSION)
+          set(_nvcc "${_candidate}")
+        endif()
+      endforeach()
+      if(_nvcc)
+        set(CMAKE_CUDA_COMPILER "${_nvcc}" CACHE FILEPATH "CUDA compiler")
+      endif()
+    endif()
+  endif()
+  # nvfortran links the programs and, with -cuda, the shared cudart of the
+  # toolkit selected below, which is the one nvcc compiles against. CMake must
+  # not add its own: nvfortran's device link (nvlink) also rejects any object
+  # after the cudadevrt that CMake would add with it.
+  set(CMAKE_CUDA_RUNTIME_LIBRARY None)
+  enable_language(CUDA)
+
+  # One CUDA runtime per process: nvfortran must target the toolkit of nvcc.
+  # Left to itself it picks the toolkit matching the driver, or its own
+  # fallback, which need not be the nvcc one.
+  string(REGEX MATCH "^[0-9]+[.][0-9]+" X3D2_NVCC_VERSION
+         "${CMAKE_CUDA_COMPILER_VERSION}")
+  if("${BACKEND_CUDA_VERSION}" STREQUAL "")
+    set(NVHPC_GPU_FLAG "${NVHPC_GPU_FLAG},cuda${X3D2_NVCC_VERSION}")
+  elseif(NOT BACKEND_CUDA_VERSION VERSION_EQUAL X3D2_NVCC_VERSION)
+    message(FATAL_ERROR
+      "BACKEND_CUDA_VERSION=${BACKEND_CUDA_VERSION} differs from the CUDA "
+      "${X3D2_NVCC_VERSION} of nvcc (${CMAKE_CUDA_COMPILER}); use the nvcc of "
+      "that toolkit, e.g. -DCMAKE_CUDA_COMPILER=<NVHPC>/cuda/${BACKEND_CUDA_VERSION}/bin/nvcc")
+  endif()
+
+  option(X3D2_CUDA_NOFMA
+    "Turn off FMA contraction in device code (nvfortran and nvcc)" OFF)
+  if(X3D2_CUDA_NOFMA)
+    set(NVHPC_GPU_FLAG "${NVHPC_GPU_FLAG},nofma")
+    string(APPEND CMAKE_CUDA_FLAGS " --fmad=false -DX3D2_NO_FMAD")
+  endif()
+  option(X3D2_CUDA_AB_TESTS
+    "Build the A/B harness comparing the legacy CUDA Fortran kernels with the C++ ports" OFF)
 elseif (${ENABLE_BACKEND} STREQUAL "OMP_TGT")
   # Classic ifort has no device offload; ifx (IntelLLVM) does, see below.
   if(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel")

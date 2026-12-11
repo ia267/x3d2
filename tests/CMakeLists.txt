@@ -1028,3 +1028,8 @@ unset(_cylinder_cmp_args)
 unset(_cpu_omp_backend)
 
 set(EXECUTABLE_OUTPUT_PATH "bin")
+
+# Per-kernel A/B harness for the CUDA C++ kernel port (off by default)
+if(${ENABLE_BACKEND} STREQUAL "CUDA" AND X3D2_CUDA_AB_TESTS)
+  add_subdirectory(unit/cuda_ab)
+endif()
