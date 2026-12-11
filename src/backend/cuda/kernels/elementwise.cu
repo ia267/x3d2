@@ -67,6 +67,19 @@ __global__ void field_shift(Pencil<real_t> f, real_t c, int n) {
   }
 }
 
+// d2u += correct(j)*du: the grid-stretching correction of a second
+// derivative, with one coefficient per point j along the pencil.
+__global__ void stretch_correct_add(Pencil<real_t> d2u, PencilIn<real_t> du,
+                                    const real_t *__restrict__ correct,
+                                    int n) {
+  const int i = threadIdx.x;
+  const int b = blockIdx.x;
+
+  for (int j = 0; j < n; ++j) {
+    d2u(i, j, b) = d2u(i, j, b) + load_ro(correct + j) * du(i, j, b);
+  }
+}
+
 }  // namespace
 
 // Launchers, called from Fortran (elementwise.f90). Each takes raw device
@@ -110,5 +123,13 @@ extern "C" int x3d2_cuda_field_scale(real_t *f, int f_n2, real_t alpha,
 extern "C" int x3d2_cuda_field_shift(real_t *f, int f_n2, real_t c, int n,
                                      int n_groups) {
   field_shift<<<n_groups, SZ>>>({f, f_n2}, c, n);
+  X3D2_LAUNCH_RETURN();
+}
+
+extern "C" int x3d2_cuda_stretch_correct_add(real_t *d2u, int d2u_n2,
+                                             const real_t *du, int du_n2,
+                                             const real_t *correct, int n,
+                                             int n_groups) {
+  stretch_correct_add<<<n_groups, SZ>>>({d2u, d2u_n2}, {du, du_n2}, correct, n);
   X3D2_LAUNCH_RETURN();
 }

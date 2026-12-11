@@ -108,17 +108,21 @@ contains
     end if
   end function same_bits
 
-  subroutine compare_real(name, ref_d, new_d, n, tol)
+  subroutine compare_real(name, ref_d, new_d, n, tol, strict_ulp)
     !! Compare n values of the legacy (ref_d) and C++ (new_d) outputs.
     !! Without tol the comparison is bitwise; with tol it is relative to the
-    !! largest magnitude of the reference.
+    !! largest magnitude of the reference. strict_ulp lets a case differ by
+    !! that many ulp in the X3D2_AB_STRICT build, for a kernel whose sum
+    !! nvfortran reassociates when it does not contract into FMAs; the
+    !! caller says why.
     character(*), intent(in) :: name
     real(dp), device, intent(in) :: ref_d(*), new_d(*)
     integer, intent(in) :: n
     real(dp), intent(in), optional :: tol
+    integer, intent(in), optional :: strict_ulp
 
     real(dp), allocatable :: ref(:), new(:)
-    integer :: i, n_diff
+    integer :: i, n_diff, n_zero_sign
     integer(int64) :: ulp, max_ulp
     real(dp) :: scale, rel
     logical :: ok
@@ -139,6 +143,7 @@ contains
     end if
 
     n_diff = 0
+    n_zero_sign = 0
     max_ulp = 0
     do i = 1, n
       if (same_bits(ref(i), new(i))) cycle
@@ -147,7 +152,13 @@ contains
         max_ulp = huge(max_ulp)
       else
         ulp = abs(ordered(ref(i)) - ordered(new(i)))
-        if (ulp == 0) ulp = 1 ! +0.0 against -0.0
+        if (ulp == 0) then
+          ! +0.0 against -0.0: FMA contraction rounds a zero result to +0
+          ! either way, so this is a logic difference, such as a branch
+          ! that multiplies by zero where the other writes 0
+          ulp = 1
+          n_zero_sign = n_zero_sign + 1
+        end if
         max_ulp = max(max_ulp, ulp)
       end if
     end do
@@ -159,7 +170,16 @@ contains
     end if
     write (output_unit, '(a, a, a, i0, a, i0, a, i0, a)') 'AB ', name, &
       ': MAXULP ', max_ulp, ' (', n_diff, ' of ', n, ' values differ)'
+    if (n_zero_sign > 0) then
+      write (output_unit, '(a, a, a, i0, a)') 'AB ', name, ': ', &
+        n_zero_sign, ' zeros of opposite sign'
+      call ab_fail(name)
+      return
+    end if
 #ifdef X3D2_AB_STRICT
+    if (present(strict_ulp)) then
+      if (max_ulp <= strict_ulp) return
+    end if
     call ab_fail(name)
 #else
     if (max_ulp > max_fma_ulp) call ab_fail(name)

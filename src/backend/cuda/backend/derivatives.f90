@@ -45,19 +45,18 @@ contains
     class(field_t), intent(in) :: du
     class(tdsops_t), intent(in) :: tdsops
 
-    real(dp), device, pointer, dimension(:, :, :) :: d2u_d, du_d
-    type(dim3) :: blocks, threads
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: d2u_d, du_d
 
     call resolve_field_t(d2u_d, d2u)
     call resolve_field_t(du_d, du)
 
-    blocks = dim3(self%allocator%get_n_groups(d2u%dir), 1, 1)
-    threads = dim3(SZ, 1, 1)
-
     select type (tdsops)
     type is (cuda_tdsops_t)
-      call stretch_correct_add<<<blocks, threads>>>( &
-        d2u_d, du_d, tdsops%stretch_correct_dev, tdsops%n_tds) !&
+      call check_cuda(x3d2_cuda_stretch_correct_add( &
+                      d2u_d, size(d2u_d, 2), du_d, size(du_d, 2), &
+                      tdsops%stretch_correct_dev, tdsops%n_tds, &
+                      self%allocator%get_n_groups(d2u%dir)), &
+                      'stretch_correct_add_cuda: kernel launch')
     class default
       call abort_run('Expected cuda_tdsops_t in stretch_correct_add_cuda.')
     end select

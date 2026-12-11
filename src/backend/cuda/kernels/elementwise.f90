@@ -62,6 +62,15 @@ module m_cuda_kernels_elementwise
       real(dp), value :: c
       real(dp), device, intent(inout) :: f(*)
     end function x3d2_cuda_field_shift
+
+    integer(c_int) function x3d2_cuda_stretch_correct_add( &
+      d2u, d2u_n2, du, du_n2, correct, n, n_groups) &
+      bind(c, name='x3d2_cuda_stretch_correct_add')
+      import :: c_int, dp
+      integer(c_int), value :: d2u_n2, du_n2, n, n_groups
+      real(dp), device, intent(inout) :: d2u(*)
+      real(dp), device, intent(in) :: du(*), correct(*)
+    end function x3d2_cuda_stretch_correct_add
   end interface
 
 end module m_cuda_kernels_elementwise

@@ -31,7 +31,8 @@ module m_cuda_backend
                                         x3d2_cuda_pwmul, &
                                         x3d2_cuda_buffer_copy, &
                                         x3d2_cuda_field_scale, &
-                                        x3d2_cuda_field_shift
+                                        x3d2_cuda_field_shift, &
+                                        x3d2_cuda_stretch_correct_add
   use m_cuda_kernels_boundary, only: x3d2_cuda_field_set_y_face, &
                                      x3d2_cuda_field_set_y_face_from_field, &
                                      x3d2_cuda_field_set_y_face_from_plane, &
@@ -46,13 +47,12 @@ module m_cuda_backend
                                      x3d2_cuda_field_add_x_face_from_field, &
                                      x3d2_cuda_field_get_x_band, &
                                      x3d2_cuda_field_blend_x_band
-  use m_cuda_kernels_fieldops, only: stretch_correct_add, labelled_sums, &
-                                     labelled_axpy, sample_points, &
-                                     add_gaussian_sources, &
-                                     vorticity_from_gradients, &
-                                     qcriterion_from_gradients, &
-                                     smagorinsky_from_gradients, &
-                                     sgs_stress_from_gradients
+  use m_cuda_kernels_derived, only: x3d2_cuda_vorticity_from_gradients, &
+                                    x3d2_cuda_qcriterion_from_gradients, &
+                                    x3d2_cuda_smagorinsky_from_gradients, &
+                                    x3d2_cuda_sgs_stress_from_gradients
+  use m_cuda_kernels_fieldops, only: labelled_sums, labelled_axpy, &
+                                     sample_points, add_gaussian_sources
   use m_cuda_kernels_reductions, only: x3d2_cuda_scalar_product, &
                                        x3d2_cuda_vector_norm_squared, &
                                        x3d2_cuda_field_max_sum, &
