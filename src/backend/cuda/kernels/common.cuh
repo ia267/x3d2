@@ -157,6 +157,19 @@ __host__ __forceinline__ unsigned int ceil_div(int n, int d) {
   return (unsigned int)((n - 1) / d + 1);
 }
 
+// One thread per pencil line, for the kernels that fold lines: a
+// (n_i, ceil(n_j/SZ)) grid of SZ-thread blocks, where lane i of block
+// (b_i, b_j) is line j = i + b_j*SZ < n_j of group b_i + b_j*n_i_pad.
+// pencil_line gives the group of this block and whether this lane is a
+// real line.
+__device__ __forceinline__ bool pencil_line(int n_i_pad, int n_j, int &b) {
+  b = blockIdx.x + blockIdx.y * n_i_pad;
+  return threadIdx.x + blockIdx.y * SZ < n_j;
+}
+__host__ __forceinline__ dim3 line_grid(int n_i, int n_j) {
+  return dim3(n_i, ceil_div(n_j, SZ));
+}
+
 }  // namespace x3d2
 
 // Launchers return the launch status to the Fortran caller, which checks it

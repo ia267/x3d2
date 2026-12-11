@@ -12,12 +12,6 @@ using namespace x3d2;
 
 namespace {
 
-// The pencil group of this block, and whether this lane is a real line.
-__device__ __forceinline__ bool pencil_line(int n_i_pad, int n_j, int &b) {
-  b = blockIdx.x + blockIdx.y * n_i_pad;
-  return threadIdx.x + blockIdx.y * SZ < n_j;
-}
-
 __global__ void scalar_product(real_t *s, PencilIn<real_t> x,
                                PencilIn<real_t> y, int n, int n_i_pad,
                                int n_j) {
@@ -133,8 +127,6 @@ __global__ void field_plane_sums_reduce(real_t *sums,
   }
   sums[j] = plane_sum;
 }
-
-dim3 line_grid(int n_i, int n_j) { return dim3(n_i, ceil_div(n_j, SZ)); }
 
 }  // namespace
 

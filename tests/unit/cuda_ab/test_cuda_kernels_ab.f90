@@ -13,6 +13,7 @@ program test_cuda_kernels_ab
   use m_cuda_ab_reductions, only: ab_reductions
   use m_cuda_ab_boundary, only: ab_boundary
   use m_cuda_ab_derived, only: ab_derived
+  use m_cuda_ab_sources, only: ab_sources
 
   implicit none
 
@@ -25,6 +26,7 @@ program test_cuda_kernels_ab
   call ab_reductions()
   call ab_boundary()
   call ab_derived()
+  call ab_sources()
 
   call ab_summary()
 
