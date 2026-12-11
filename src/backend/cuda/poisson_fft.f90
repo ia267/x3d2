@@ -1182,7 +1182,6 @@ contains
       call c_f_pointer(descriptor%data(1), d_dev, &
                        [2*(self%ny_loc/2 + 1), self%nx_loc, self%nz_loc])
 
-
       ! Copy with transpose: src(nx,ny,nz) -> dst(ny,nx,nz)
       call check_cuda(x3d2_cuda_memcpy3d_transpose( &
                       d_dev, size(d_dev, 1), size(d_dev, 2), &
@@ -1196,7 +1195,6 @@ contains
       ! using standard cuFFT with explicit real workspace
       call c_f_pointer(c_loc(self%r_dev), d_dev, &
                        [self%ny_loc, self%nx_loc, self%nz_loc])
-
 
       ! copy with transpose: src(nx,ny,nz) -> dst(ny,nx,nz)
       call check_cuda(x3d2_cuda_memcpy3d_transpose( &
@@ -1254,7 +1252,6 @@ contains
       call c_f_pointer(descriptor%data(1), d_dev, &
                        [2*(self%ny_loc/2 + 1), self%nx_loc, self%nz_loc])
 
-
       ! Copy with transpose back: src(ny,nx,nz) -> dst(nx,ny,nz)
       call check_cuda(x3d2_cuda_memcpy3d_transpose_back( &
                       padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
@@ -1268,7 +1265,6 @@ contains
       ! cast r_dev as (ny, nx, nz) real buffer
       call c_f_pointer(c_loc(self%r_dev), d_dev, &
                        [self%ny_loc, self%nx_loc, self%nz_loc])
-
 
       ! copy with transpose back: src(ny,nx,nz) -> dst(nx,ny,nz)
       call check_cuda(x3d2_cuda_memcpy3d_transpose_back( &
@@ -1317,7 +1313,6 @@ contains
       ! using standard cuFFT with explicit real workspace
       call c_f_pointer(c_loc(self%r_dev), d_dev, &
                        [self%nx_loc, self%ny_loc, self%nz_loc])
-
 
       call check_cuda(x3d2_cuda_memcpy3d( &
                       d_dev, size(d_dev, 1), size(d_dev, 2), &
@@ -1418,7 +1413,8 @@ contains
     call check_cuda(x3d2_cuda_process_spectral_000( &
                     c_dev, size(c_dev, 1), size(c_dev, 2), self%waves_dev, &
                     size(self%waves_dev, 1), size(self%waves_dev, 2), &
-                    self%nx_spec, self%ny_spec, self%nz_spec, self%sp_st(2), &
+                    self%nx_spec, self%ny_spec, self%nz_spec, &
+                    self%sp_st(2), &
                     self%nx_glob, self%ny_glob, self%nz_glob, &
                     self%ax_dev, self%bx_dev, self%ay_dev, self%by_dev, &
                     self%az_dev, self%bz_dev), 'process_spectral_000')
@@ -1456,7 +1452,8 @@ contains
       call check_cuda(x3d2_cuda_process_spectral_010( &
                       c_dev, size(c_dev, 1), size(c_dev, 2), self%waves_dev, &
                       size(self%waves_dev, 1), size(self%waves_dev, 2), &
-                      self%nx_spec, self%ny_spec, self%nz_spec, self%sp_st(2), &
+                      self%nx_spec, self%ny_spec, self%nz_spec, &
+                      self%sp_st(2), &
                       self%ny_glob, self%nx_glob, &  ! SWAP nx <-> ny
                       self%nz_glob, &
                       self%ay_dev, self%by_dev, &  ! dim1, periodic Y
@@ -1655,7 +1652,8 @@ contains
       call check_cuda(x3d2_cuda_process_spectral_010( &
                       c_dev, size(c_dev, 1), size(c_dev, 2), self%waves_dev, &
                       size(self%waves_dev, 1), size(self%waves_dev, 2), &
-                      self%nx_spec, self%ny_spec, self%nz_spec, self%sp_st(2), &
+                      self%nx_spec, self%ny_spec, self%nz_spec, &
+                      self%sp_st(2), &
                       self%nx_glob, self%ny_glob, self%nz_glob, &
                       self%ax_dev, self%bx_dev, self%ay_dev, self%by_dev, &
                       self%az_dev, self%bz_dev), 'process_spectral_010')
@@ -1908,8 +1906,9 @@ contains
     if (.not. self%use_cufftmp) f_out_dev = 0._dp
 
     call check_cuda(x3d2_cuda_enforce_periodicity_x( &
-                    f_out_dev, f_in_dev, size(f_out_dev, 1), size(f_out_dev, 2), &
-                    self%nx_glob, self%ny_loc, self%nz_loc), 'enforce_periodicity_x')
+                    f_out_dev, f_in_dev, size(f_out_dev, 1), &
+                    size(f_out_dev, 2), self%nx_glob, self%ny_loc, &
+                    self%nz_loc), 'enforce_periodicity_x')
 
   end subroutine enforce_periodicity_x_cuda
 
@@ -1936,8 +1935,9 @@ contains
     if (.not. self%use_cufftmp) f_out_dev = 0._dp
 
     call check_cuda(x3d2_cuda_undo_periodicity_x( &
-                    f_out_dev, f_in_dev, size(f_out_dev, 1), size(f_out_dev, 2), &
-                    self%nx_glob, self%ny_loc, self%nz_loc), 'undo_periodicity_x')
+                    f_out_dev, f_in_dev, size(f_out_dev, 1), &
+                    size(f_out_dev, 2), self%nx_glob, self%ny_loc, &
+                    self%nz_loc), 'undo_periodicity_x')
 
   end subroutine undo_periodicity_x_cuda
 
@@ -1964,8 +1964,9 @@ contains
     if (.not. self%use_cufftmp) f_out_dev = 0._dp
 
     call check_cuda(x3d2_cuda_enforce_periodicity_y( &
-                    f_out_dev, f_in_dev, size(f_out_dev, 1), size(f_out_dev, 2), &
-                    self%nx_loc, self%ny_glob, self%nz_loc), 'enforce_periodicity_y')
+                    f_out_dev, f_in_dev, size(f_out_dev, 1), &
+                    size(f_out_dev, 2), self%nx_loc, self%ny_glob, &
+                    self%nz_loc), 'enforce_periodicity_y')
 
   end subroutine enforce_periodicity_y_cuda
 
@@ -1992,8 +1993,9 @@ contains
     if (.not. self%use_cufftmp) f_out_dev = 0._dp
 
     call check_cuda(x3d2_cuda_undo_periodicity_y( &
-                    f_out_dev, f_in_dev, size(f_out_dev, 1), size(f_out_dev, 2), &
-                    self%nx_loc, self%ny_glob, self%nz_loc), 'undo_periodicity_y')
+                    f_out_dev, f_in_dev, size(f_out_dev, 1), &
+                    size(f_out_dev, 2), self%nx_loc, self%ny_glob, &
+                    self%nz_loc), 'undo_periodicity_y')
 
   end subroutine undo_periodicity_y_cuda
 
@@ -2019,8 +2021,9 @@ contains
     f_out_dev = 0._dp
 
     call check_cuda(x3d2_cuda_enforce_periodicity_xy( &
-                    f_out_dev, f_in_dev, size(f_out_dev, 1), size(f_out_dev, 2), &
-                    self%nx_glob, self%ny_glob, self%nz_loc), 'enforce_periodicity_xy')
+                    f_out_dev, f_in_dev, size(f_out_dev, 1), &
+                    size(f_out_dev, 2), self%nx_glob, self%ny_glob, &
+                    self%nz_loc), 'enforce_periodicity_xy')
 
   end subroutine enforce_periodicity_xy_cuda
 
@@ -2046,8 +2049,9 @@ contains
     f_out_dev = 0._dp
 
     call check_cuda(x3d2_cuda_undo_periodicity_xy( &
-                    f_out_dev, f_in_dev, size(f_out_dev, 1), size(f_out_dev, 2), &
-                    self%nx_glob, self%ny_glob, self%nz_loc), 'undo_periodicity_xy')
+                    f_out_dev, f_in_dev, size(f_out_dev, 1), &
+                    size(f_out_dev, 2), self%nx_glob, self%ny_glob, &
+                    self%nz_loc), 'undo_periodicity_xy')
 
   end subroutine undo_periodicity_xy_cuda
 
