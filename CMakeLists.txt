@@ -142,8 +142,9 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
   # while nvcc still does: turn contraction off to keep Debug results those
   # of the CUDA Fortran kernels. Release contracts on both sides.
   # X3D2_NO_FMAD tells the kernels' explicit FMAs (fmadd in common.cuh) to
-  # follow suit.
-  set(CMAKE_CUDA_FLAGS_DEBUG "-g --fmad=false -DX3D2_NO_FMAD")
+  # follow suit. X3D2_FORTRAN_O0 marks the other -O0 differences, such as
+  # chained divisions that nvfortran folds into one only when optimising.
+  set(CMAKE_CUDA_FLAGS_DEBUG "-g --fmad=false -DX3D2_NO_FMAD -DX3D2_FORTRAN_O0")
   # nvfortran compiles CUDA Fortran device code with single precision
   # denormals flushed to zero in every build type (-g -O0 included); nvcc
   # keeps them unless told otherwise. Match it so the C++ kernels give the

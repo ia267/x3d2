@@ -84,7 +84,8 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
     backend/cuda/kernels/reductions.f90
     backend/cuda/kernels/sources.cu
     backend/cuda/kernels/sources.f90
-    backend/cuda/kernels/spectral_processing.f90
+    backend/cuda/kernels/spectral.cu
+    backend/cuda/kernels/spectral.f90
     backend/cuda/kernels/thomas.f90
     backend/cuda/poisson_fft.f90
     backend/cuda/sendrecv.f90

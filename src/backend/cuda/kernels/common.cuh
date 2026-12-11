@@ -55,6 +55,9 @@ __host__ __device__ __forceinline__ ptrdiff_t F3(int i, int j, int k, int n1,
 // below stay generic; add an overload when a view of a new type is needed.
 __device__ __forceinline__ double load_ro(const double *p) { return __ldg(p); }
 __device__ __forceinline__ float load_ro(const float *p) { return __ldg(p); }
+__device__ __forceinline__ cplx load_ro(const cplx *p) {
+  return {load_ro(&p->re), load_ro(&p->im)};
+}
 
 // Views of a Fortran pencil array of shape (SZ, n2, *), indexed a(i, j, b)
 // from 0: lane i, position j along the pencil, pencil group b. Pass them to
