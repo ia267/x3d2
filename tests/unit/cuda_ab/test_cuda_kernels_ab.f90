@@ -14,6 +14,7 @@ program test_cuda_kernels_ab
   use m_cuda_ab_boundary, only: ab_boundary
   use m_cuda_ab_derived, only: ab_derived
   use m_cuda_ab_sources, only: ab_sources
+  use m_cuda_ab_spectral, only: ab_spectral
 
   implicit none
 
@@ -27,6 +28,7 @@ program test_cuda_kernels_ab
   call ab_boundary()
   call ab_derived()
   call ab_sources()
+  call ab_spectral()
 
   call ab_summary()
 

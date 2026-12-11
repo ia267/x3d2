@@ -16,10 +16,7 @@ module m_cuda_poisson_fft
 
   use m_cuda_allocator, only: cuda_field_t
   use m_cuda_sendrecv, only: default_stream
-  use m_cuda_spectral, only: memcpy3D, memcpy3D_with_transpose, &
-                             memcpy3D_with_transpose_back, &
-                             transpose_xyz_to_zxy, transpose_zxy_to_xyz, &
-                             process_spectral_000, process_spectral_010, &
+  use m_cuda_spectral, only: process_spectral_000, process_spectral_010, &
                              process_spectral_110_norm_z, &
                              process_spectral_110_x_pair_fw, &
                              process_spectral_110_y_pair_fw, &
@@ -29,19 +26,22 @@ module m_cuda_poisson_fft
                              process_spectral_110_x_pair_fw_mirror, &
                              process_spectral_110_x_pair_bw_mirror, &
                              process_spectral_110_z_bw, &
-                             enforce_periodicity_x, undo_periodicity_x, &
-                             enforce_periodicity_y, undo_periodicity_y, &
-                             enforce_periodicity_xy, undo_periodicity_xy, &
                              process_spectral_010_fw, &
                              process_spectral_010_poisson, &
                              process_spectral_010_bw, &
                              process_spectral_fw, &
                              process_spectral_pair_fw, &
-                             process_spectral_pair_bw, &
-                             pack_spectral_plane, &
-                             pack_zslab_to_alltoall, unpack_110_yslab, &
-                             pack_110_yslab, unpack_alltoall_to_zslab, &
-                             pack_010_yslab, unpack_010_yslab
+                             process_spectral_pair_bw
+  use m_cuda_kernels_spectral, only: &
+    x3d2_cuda_memcpy3d, x3d2_cuda_memcpy3d_transpose, &
+    x3d2_cuda_memcpy3d_transpose_back, x3d2_cuda_transpose_xyz_to_zxy, &
+    x3d2_cuda_transpose_zxy_to_xyz, x3d2_cuda_pack_zslab_to_alltoall, &
+    x3d2_cuda_unpack_alltoall_to_zslab, x3d2_cuda_unpack_110_yslab, &
+    x3d2_cuda_pack_110_yslab, x3d2_cuda_pack_010_yslab, &
+    x3d2_cuda_unpack_010_yslab, x3d2_cuda_enforce_periodicity_x, &
+    x3d2_cuda_undo_periodicity_x, x3d2_cuda_enforce_periodicity_y, &
+    x3d2_cuda_undo_periodicity_y, x3d2_cuda_enforce_periodicity_xy, &
+    x3d2_cuda_undo_periodicity_xy, x3d2_cuda_pack_spectral_plane
   use m_logger, only: log_info, log_warn, abort_run, check_mpi, str
   use m_cuda_errors, only: check_cuda, check_cufft
 
@@ -198,8 +198,7 @@ module m_cuda_poisson_fft
     end function cufftExecC2R_C
   end interface
 
-  private :: sync_or_abort, yslab_view_110, &
-             redistribution_launch_config, redistribution_alltoall, &
+  private :: sync_or_abort, yslab_view_110, redistribution_alltoall, &
              redistribute_010_to_zslab, redistribute_010_to_yslab, &
              init_cuda, postprocess_dim2_mirror
 
@@ -877,7 +876,8 @@ contains
     implicit none
 
     class(cuda_poisson_11x_t), intent(in) :: self
-    real(dp), device, pointer, dimension(:, :, :), intent(out) :: d_dev
+    real(dp), device, pointer, contiguous, dimension(:, :, :), &
+      intent(out) :: d_dev
 
     type(cudaXtDesc), pointer :: descriptor
     integer :: ny_l
@@ -897,9 +897,9 @@ contains
     class(cuda_poisson_11x_t) :: self
     class(field_t), intent(in) :: f
 
-    real(dp), device, pointer :: padded_dev(:, :, :), d_dev(:, :, :)
-    integer :: ierr, tpb
-    type(dim3) :: blocks, threads
+    real(dp), device, pointer, contiguous :: padded_dev(:, :, :), &
+                                             d_dev(:, :, :)
+    integer :: ierr
 
     select type (f)
     type is (cuda_field_t)
@@ -918,14 +918,12 @@ contains
                                    CUFFT_FORWARD)
     else
       ! Transpose (nx, ny, nz) -> (nz, nx, ny)
-      tpb = min(self%ny_loc, 256)
-      blocks = dim3(self%nz_loc, (self%ny_loc - 1)/tpb + 1, 1)
-      threads = dim3(tpb, 1, 1)
-
-      call transpose_xyz_to_zxy<<<blocks, threads>>>( & !&
-        self%r_dev_110, padded_dev, self%nx_loc, self%ny_loc, self%nz_loc, &
-        self%fold_z &
-        )
+      call check_cuda(x3d2_cuda_transpose_xyz_to_zxy( &
+                      self%r_dev_110, size(self%r_dev_110, 1), &
+                      size(self%r_dev_110, 2), &
+                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
+                      self%nx_loc, self%ny_loc, self%nz_loc, &
+                      merge(1, 0, self%fold_z)), 'transpose_xyz_to_zxy')
 
       ! R2C FFT on transposed data
 #ifdef SINGLE_PREC
@@ -948,9 +946,9 @@ contains
     class(cuda_poisson_11x_t) :: self
     class(field_t), intent(inout) :: f
 
-    real(dp), device, pointer :: padded_dev(:, :, :), d_dev(:, :, :)
-    integer :: ierr, tpb
-    type(dim3) :: blocks, threads
+    real(dp), device, pointer, contiguous :: padded_dev(:, :, :), &
+                                             d_dev(:, :, :)
+    integer :: ierr
 
     select type (f)
     type is (cuda_field_t)
@@ -984,31 +982,14 @@ contains
       call self%redistribute_110_to_zslab(d_dev, padded_dev)
     else
       ! Transpose (nz, nx, ny) -> (nx, ny, nz)
-      tpb = min(self%ny_loc, 256)
-      blocks = dim3(self%nz_loc, (self%ny_loc - 1)/tpb + 1, 1)
-      threads = dim3(tpb, 1, 1)
-
-      call transpose_zxy_to_xyz<<<blocks, threads>>>( & !&
-        padded_dev, self%r_dev_110, self%nx_loc, self%ny_loc, self%nz_loc, &
-        self%fold_z &
-        )
+      call check_cuda(x3d2_cuda_transpose_zxy_to_xyz( &
+                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
+                      self%r_dev_110, size(self%r_dev_110, 1), &
+                      size(self%r_dev_110, 2), &
+                      self%nx_loc, self%ny_loc, self%nz_loc, &
+                      merge(1, 0, self%fold_z)), 'transpose_zxy_to_xyz')
     end if
   end subroutine fft_backward_110_cuda
-
-  subroutine redistribution_launch_config(ny_l, nz_l, blocks, threads)
-    !! Launch configuration shared by the pack and unpack kernels of the
-    !! 110 and the stretched 010 slab redistribution.
-    implicit none
-
-    integer, intent(in) :: ny_l, nz_l
-    type(dim3), intent(out) :: blocks, threads
-
-    integer :: tpb
-
-    tpb = min(ny_l, 256)
-    blocks = dim3(nz_l, (ny_l - 1)/tpb + 1, 1)
-    threads = dim3(tpb, 1, 1)
-  end subroutine redistribution_launch_config
 
   subroutine redistribution_alltoall(self, count, slab)
     !! Syncs the device, then swaps the packed slab buffers between all
@@ -1048,7 +1029,6 @@ contains
     real(dp), device, dimension(:, :, :), intent(in) :: zslab
     real(dp), device, dimension(:, :, :), intent(inout) :: yslab
 
-    type(dim3) :: blocks, threads
     integer :: nx, ny_l, nz_l, nproc
 
     nx = self%nx_glob
@@ -1056,17 +1036,22 @@ contains
     nproc = self%mesh%par%nproc_dir(3)
     ny_l = size(yslab, 3)
 
-    call redistribution_launch_config(ny_l, nz_l, blocks, threads)
-
-    call pack_zslab_to_alltoall<<<blocks, threads>>>( & !&
-      self%r_a2a_send_dev, zslab, nx, ny_l, nz_l, nproc &
-      )
+    call check_cuda(x3d2_cuda_pack_zslab_to_alltoall( &
+                    self%r_a2a_send_dev, size(self%r_a2a_send_dev, 1), &
+                    size(self%r_a2a_send_dev, 2), &
+                    size(self%r_a2a_send_dev, 3), &
+                    zslab, size(zslab, 1), size(zslab, 2), &
+                    nx, ny_l, nz_l, nproc), 'pack_zslab_to_alltoall')
 
     call redistribution_alltoall(self, nz_l*nx*ny_l, 'Y')
 
-    call unpack_110_yslab<<<blocks, threads>>>( & !&
-      yslab, self%r_a2a_recv_dev, nx, ny_l, nz_l, nproc, self%fold_z &
-      )
+    call check_cuda(x3d2_cuda_unpack_110_yslab( &
+                    yslab, size(yslab, 1), size(yslab, 2), &
+                    self%r_a2a_recv_dev, size(self%r_a2a_recv_dev, 1), &
+                    size(self%r_a2a_recv_dev, 2), &
+                    size(self%r_a2a_recv_dev, 3), &
+                    nx, ny_l, nz_l, nproc, merge(1, 0, self%fold_z)), &
+                    'unpack_110_yslab')
 
   end subroutine redistribute_110_to_yslab
 
@@ -1078,7 +1063,6 @@ contains
     real(dp), device, dimension(:, :, :), intent(in) :: yslab
     real(dp), device, dimension(:, :, :), intent(inout) :: zslab
 
-    type(dim3) :: blocks, threads
     integer :: nx, ny_l, nz_l, nproc
 
     nx = self%nx_glob
@@ -1086,17 +1070,22 @@ contains
     nproc = self%mesh%par%nproc_dir(3)
     ny_l = size(yslab, 3)
 
-    call redistribution_launch_config(ny_l, nz_l, blocks, threads)
-
-    call pack_110_yslab<<<blocks, threads>>>( & !&
-      self%r_a2a_send_dev, yslab, nx, ny_l, nz_l, nproc, self%fold_z &
-      )
+    call check_cuda(x3d2_cuda_pack_110_yslab( &
+                    self%r_a2a_send_dev, size(self%r_a2a_send_dev, 1), &
+                    size(self%r_a2a_send_dev, 2), &
+                    size(self%r_a2a_send_dev, 3), &
+                    yslab, size(yslab, 1), size(yslab, 2), &
+                    nx, ny_l, nz_l, nproc, merge(1, 0, self%fold_z)), &
+                    'pack_110_yslab')
 
     call redistribution_alltoall(self, nz_l*nx*ny_l, 'Z')
 
-    call unpack_alltoall_to_zslab<<<blocks, threads>>>( & !&
-      zslab, self%r_a2a_recv_dev, nx, ny_l, nz_l, nproc &
-      )
+    call check_cuda(x3d2_cuda_unpack_alltoall_to_zslab( &
+                    zslab, size(zslab, 1), size(zslab, 2), &
+                    self%r_a2a_recv_dev, size(self%r_a2a_recv_dev, 1), &
+                    size(self%r_a2a_recv_dev, 2), &
+                    size(self%r_a2a_recv_dev, 3), &
+                    nx, ny_l, nz_l, nproc), 'unpack_alltoall_to_zslab')
 
   end subroutine redistribute_110_to_zslab
 
@@ -1110,7 +1099,6 @@ contains
     real(dp), device, dimension(:, :, :), intent(in) :: yslab
     real(dp), device, dimension(:, :, :), intent(inout) :: zslab
 
-    type(dim3) :: blocks, threads
     integer :: nx, ny_l, nz_l, nproc
 
     nx = 2*self%nx_spec
@@ -1118,17 +1106,21 @@ contains
     nproc = self%mesh%par%nproc
     nz_l = self%nz_glob/nproc
 
-    call redistribution_launch_config(ny_l, nz_l, blocks, threads)
-
-    call pack_010_yslab<<<blocks, threads>>>( & !&
-      self%r_a2a_send_dev, yslab, nx, ny_l, nz_l, nproc &
-      )
+    call check_cuda(x3d2_cuda_pack_010_yslab( &
+                    self%r_a2a_send_dev, size(self%r_a2a_send_dev, 1), &
+                    size(self%r_a2a_send_dev, 2), &
+                    size(self%r_a2a_send_dev, 3), &
+                    yslab, size(yslab, 1), size(yslab, 2), &
+                    nx, ny_l, nz_l, nproc), 'pack_010_yslab')
 
     call redistribution_alltoall(self, nz_l*nx*ny_l, 'Z')
 
-    call unpack_alltoall_to_zslab<<<blocks, threads>>>( & !&
-      zslab, self%r_a2a_recv_dev, nx, ny_l, nz_l, nproc &
-      )
+    call check_cuda(x3d2_cuda_unpack_alltoall_to_zslab( &
+                    zslab, size(zslab, 1), size(zslab, 2), &
+                    self%r_a2a_recv_dev, size(self%r_a2a_recv_dev, 1), &
+                    size(self%r_a2a_recv_dev, 2), &
+                    size(self%r_a2a_recv_dev, 3), &
+                    nx, ny_l, nz_l, nproc), 'unpack_alltoall_to_zslab')
 
   end subroutine redistribute_010_to_zslab
 
@@ -1140,7 +1132,6 @@ contains
     real(dp), device, dimension(:, :, :), intent(in) :: zslab
     real(dp), device, dimension(:, :, :), intent(inout) :: yslab
 
-    type(dim3) :: blocks, threads
     integer :: nx, ny_l, nz_l, nproc
 
     nx = 2*self%nx_spec
@@ -1148,17 +1139,21 @@ contains
     nproc = self%mesh%par%nproc
     nz_l = self%nz_glob/nproc
 
-    call redistribution_launch_config(ny_l, nz_l, blocks, threads)
-
-    call pack_zslab_to_alltoall<<<blocks, threads>>>( & !&
-      self%r_a2a_send_dev, zslab, nx, ny_l, nz_l, nproc &
-      )
+    call check_cuda(x3d2_cuda_pack_zslab_to_alltoall( &
+                    self%r_a2a_send_dev, size(self%r_a2a_send_dev, 1), &
+                    size(self%r_a2a_send_dev, 2), &
+                    size(self%r_a2a_send_dev, 3), &
+                    zslab, size(zslab, 1), size(zslab, 2), &
+                    nx, ny_l, nz_l, nproc), 'pack_zslab_to_alltoall')
 
     call redistribution_alltoall(self, nz_l*nx*ny_l, 'Y')
 
-    call unpack_010_yslab<<<blocks, threads>>>( & !&
-      yslab, self%r_a2a_recv_dev, nx, ny_l, nz_l, nproc &
-      )
+    call check_cuda(x3d2_cuda_unpack_010_yslab( &
+                    yslab, size(yslab, 1), size(yslab, 2), &
+                    self%r_a2a_recv_dev, size(self%r_a2a_recv_dev, 1), &
+                    size(self%r_a2a_recv_dev, 2), &
+                    size(self%r_a2a_recv_dev, 3), &
+                    nx, ny_l, nz_l, nproc), 'unpack_010_yslab')
 
   end subroutine redistribute_010_to_yslab
 
@@ -1171,11 +1166,11 @@ contains
     class(cuda_poisson_100_t) :: self
     class(field_t), intent(in) :: f
 
-    real(dp), device, pointer :: padded_dev(:, :, :), d_dev(:, :, :)
+    real(dp), device, pointer, contiguous :: padded_dev(:, :, :), &
+                                             d_dev(:, :, :)
     type(cudaXtDesc), pointer :: descriptor
 
-    integer :: tsize, ierr
-    type(dim3) :: blocks, threads
+    integer :: ierr
 
     select type (f)
     type is (cuda_field_t)
@@ -1190,14 +1185,13 @@ contains
       call c_f_pointer(descriptor%data(1), d_dev, &
                        [2*(self%ny_loc/2 + 1), self%nx_loc, self%nz_loc])
 
-      tsize = 16
-      blocks = dim3((self%nx_loc - 1)/tsize + 1, self%nz_loc, 1)
-      threads = dim3(tsize, 1, 1)
 
       ! Copy with transpose: src(nx,ny,nz) -> dst(ny,nx,nz)
-      call memcpy3D_with_transpose<<<blocks, threads>>>( & !&
-        d_dev, padded_dev, self%nx_loc, self%ny_loc, self%nz_loc &
-        )
+      call check_cuda(x3d2_cuda_memcpy3d_transpose( &
+                      d_dev, size(d_dev, 1), size(d_dev, 2), &
+                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
+                      self%nx_loc, self%ny_loc, self%nz_loc), &
+                      'memcpy3D_with_transpose')
 
       ierr = cufftXtExecDescriptor(self%plan3D_fw, self%xtdesc, self%xtdesc, &
                                    CUFFT_FORWARD)
@@ -1206,14 +1200,13 @@ contains
       call c_f_pointer(c_loc(self%r_dev), d_dev, &
                        [self%ny_loc, self%nx_loc, self%nz_loc])
 
-      tsize = 16
-      blocks = dim3((self%nx_loc - 1)/tsize + 1, self%nz_loc, 1)
-      threads = dim3(tsize, 1, 1)
 
       ! copy with transpose: src(nx,ny,nz) -> dst(ny,nx,nz)
-      call memcpy3D_with_transpose<<<blocks, threads>>>( & !&
-        d_dev, padded_dev, self%nx_loc, self%ny_loc, self%nz_loc &
-        )
+      call check_cuda(x3d2_cuda_memcpy3d_transpose( &
+                      d_dev, size(d_dev, 1), size(d_dev, 2), &
+                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
+                      self%nx_loc, self%ny_loc, self%nz_loc), &
+                      'memcpy3D_with_transpose')
 
 #ifdef SINGLE_PREC
       ierr = cufftExecR2C_C(self%plan3D_fw, c_loc(self%r_dev), &
@@ -1233,11 +1226,11 @@ contains
     class(cuda_poisson_100_t) :: self
     class(field_t), intent(inout) :: f
 
-    real(dp), device, pointer :: padded_dev(:, :, :), d_dev(:, :, :)
+    real(dp), device, pointer, contiguous :: padded_dev(:, :, :), &
+                                             d_dev(:, :, :)
     type(cudaXtDesc), pointer :: descriptor
 
-    integer :: tsize, ierr
-    type(dim3) :: blocks, threads
+    integer :: ierr
 
     select type (f)
     type is (cuda_field_t)
@@ -1264,14 +1257,13 @@ contains
       call c_f_pointer(descriptor%data(1), d_dev, &
                        [2*(self%ny_loc/2 + 1), self%nx_loc, self%nz_loc])
 
-      tsize = 16
-      blocks = dim3((self%nx_loc - 1)/tsize + 1, self%nz_loc, 1)
-      threads = dim3(tsize, 1, 1)
 
       ! Copy with transpose back: src(ny,nx,nz) -> dst(nx,ny,nz)
-      call memcpy3D_with_transpose_back<<<blocks, threads>>>( & !&
-        padded_dev, d_dev, self%nx_loc, self%ny_loc, self%nz_loc &
-        )
+      call check_cuda(x3d2_cuda_memcpy3d_transpose_back( &
+                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
+                      d_dev, size(d_dev, 1), size(d_dev, 2), &
+                      self%nx_loc, self%ny_loc, self%nz_loc), &
+                      'memcpy3D_with_transpose_back')
     else
       ! ensure untouched padded/halo entries are deterministic
       padded_dev = 0._dp
@@ -1280,14 +1272,13 @@ contains
       call c_f_pointer(c_loc(self%r_dev), d_dev, &
                        [self%ny_loc, self%nx_loc, self%nz_loc])
 
-      tsize = 16
-      blocks = dim3((self%nx_loc - 1)/tsize + 1, self%nz_loc, 1)
-      threads = dim3(tsize, 1, 1)
 
       ! copy with transpose back: src(ny,nx,nz) -> dst(nx,ny,nz)
-      call memcpy3D_with_transpose_back<<<blocks, threads>>>( & !&
-        padded_dev, d_dev, self%nx_loc, self%ny_loc, self%nz_loc &
-        )
+      call check_cuda(x3d2_cuda_memcpy3d_transpose_back( &
+                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
+                      d_dev, size(d_dev, 1), size(d_dev, 2), &
+                      self%nx_loc, self%ny_loc, self%nz_loc), &
+                      'memcpy3D_with_transpose_back')
     end if
 
   end subroutine fft_backward_100_cuda
@@ -1298,12 +1289,12 @@ contains
     class(cuda_poisson_fft_t) :: self
     class(field_t), intent(in) :: f
 
-    real(dp), device, pointer :: padded_dev(:, :, :), d_dev(:, :, :)
+    real(dp), device, pointer, contiguous :: padded_dev(:, :, :), &
+                                             d_dev(:, :, :)
 
     type(cudaXtDesc), pointer :: descriptor
 
-    integer :: tsize, ierr
-    type(dim3) :: blocks, threads
+    integer :: ierr
 
     select type (f)
     type is (cuda_field_t)
@@ -1312,19 +1303,16 @@ contains
 
     if (self%use_cufftmp) then
       ! using cuFFTMp
-      ! tsize is different than SZ, because here we work on a 3D Cartesian
-      ! data structure, and free to specify any suitable thread/block size.
-      tsize = 16
-      blocks = dim3((self%ny_loc - 1)/tsize + 1, self%nz_loc, 1)
-      threads = dim3(tsize, 1, 1)
 
       call c_f_pointer(self%xtdesc%descriptor, descriptor)
       call c_f_pointer(descriptor%data(1), d_dev, &
                        [2*(self%nx_loc/2 + 1), self%ny_loc, self%nz_loc])
 
-      call memcpy3D<<<blocks, threads>>>( & !&
-        d_dev, padded_dev, self%nx_loc, self%ny_loc, self%nz_loc &
-        )
+      call check_cuda(x3d2_cuda_memcpy3d( &
+                      d_dev, size(d_dev, 1), size(d_dev, 2), &
+                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
+                      self%nx_loc, self%ny_loc, self%nz_loc), &
+                      'memcpy3D')
 
       ierr = cufftXtExecDescriptor(self%plan3D_fw, self%xtdesc, self%xtdesc, &
                                    CUFFT_FORWARD)
@@ -1333,13 +1321,12 @@ contains
       call c_f_pointer(c_loc(self%r_dev), d_dev, &
                        [self%nx_loc, self%ny_loc, self%nz_loc])
 
-      tsize = 16
-      blocks = dim3((self%ny_loc - 1)/tsize + 1, self%nz_loc, 1)
-      threads = dim3(tsize, 1, 1)
 
-      call memcpy3D<<<blocks, threads>>>( & !&
-        d_dev, padded_dev, self%nx_loc, self%ny_loc, self%nz_loc &
-        )
+      call check_cuda(x3d2_cuda_memcpy3d( &
+                      d_dev, size(d_dev, 1), size(d_dev, 2), &
+                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
+                      self%nx_loc, self%ny_loc, self%nz_loc), &
+                      'memcpy3D')
 
 #ifdef SINGLE_PREC
       ierr = cufftExecR2C_C(self%plan3D_fw, c_loc(self%r_dev), &
@@ -1359,12 +1346,12 @@ contains
     class(cuda_poisson_fft_t) :: self
     class(field_t), intent(inout) :: f
 
-    real(dp), device, pointer :: padded_dev(:, :, :), d_dev(:, :, :)
+    real(dp), device, pointer, contiguous :: padded_dev(:, :, :), &
+                                             d_dev(:, :, :)
 
     type(cudaXtDesc), pointer :: descriptor
 
-    integer :: tsize, ierr
-    type(dim3) :: blocks, threads
+    integer :: ierr
 
     select type (f)
     type is (cuda_field_t)
@@ -1401,12 +1388,11 @@ contains
                        [self%nx_loc, self%ny_loc, self%nz_loc])
     end if
 
-    tsize = 16
-    blocks = dim3((self%ny_loc - 1)/tsize + 1, self%nz_loc, 1)
-    threads = dim3(tsize, 1, 1)
-    call memcpy3D<<<blocks, threads>>>( & !&
-      padded_dev, d_dev, self%nx_loc, self%ny_loc, self%nz_loc &
-      )
+    call check_cuda(x3d2_cuda_memcpy3d( &
+                    padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
+                    d_dev, size(d_dev, 1), size(d_dev, 2), &
+                    self%nx_loc, self%ny_loc, self%nz_loc), &
+                    'memcpy3D')
 
   end subroutine fft_backward_cuda
 
@@ -1575,17 +1561,14 @@ contains
     class(cuda_poisson_fft_t) :: self
     complex(dp), device, dimension(:, :, :), intent(in) :: c_dev
 
-    type(dim3) :: blocks, threads
-    integer :: tsize, n_slab, n_plane, mpi_cplx, nrank, ierr_mpi
+    integer :: n_slab, n_plane, mpi_cplx, nrank, ierr_mpi
     integer :: tag_slab = 2345, tag_plane = 2346
 
     ! MPI cannot take the first dim2 plane strided out of c_dev, so pack it
-    tsize = 16
-    blocks = dim3((self%nx_spec - 1)/tsize + 1, self%nz_spec, 1)
-    threads = dim3(tsize, 1, 1)
-    call pack_spectral_plane<<<blocks, threads>>>( & !&
-  self%c_plane_send_dev, c_dev, self%nx_spec, self%nz_spec &
-  )
+    call check_cuda(x3d2_cuda_pack_spectral_plane( &
+                    self%c_plane_send_dev, size(self%c_plane_send_dev, 1), &
+                    c_dev, size(c_dev, 1), size(c_dev, 2), &
+                    self%nx_spec, self%nz_spec), 'pack_spectral_plane')
 
     nrank = self%mesh%par%nrank
 
@@ -1914,8 +1897,8 @@ contains
     class(field_t), intent(inout) :: f_out
     class(field_t), intent(in) :: f_in
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_out_dev, f_in_dev
-    type(dim3) :: blocks, threads
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
+                                                                 f_in_dev
 
     select type (f_out)
     type is (cuda_field_t)
@@ -1926,15 +1909,12 @@ contains
       f_in_dev => f_in%data_d
     end select
 
-    blocks = dim3(self%nz_loc, 1, 1)
-    threads = dim3(self%ny_loc, 1, 1)
-
     ! cuFFT path can consume stale padded/halo entries.
     if (.not. self%use_cufftmp) f_out_dev = 0._dp
 
-    call enforce_periodicity_x<<<blocks, threads>>>( & !&
-      f_out_dev, f_in_dev, self%nx_glob &
-      )
+    call check_cuda(x3d2_cuda_enforce_periodicity_x( &
+                    f_out_dev, f_in_dev, size(f_out_dev, 1), size(f_out_dev, 2), &
+                    self%nx_glob, self%ny_loc, self%nz_loc), 'enforce_periodicity_x')
 
   end subroutine enforce_periodicity_x_cuda
 
@@ -1945,8 +1925,8 @@ contains
     class(field_t), intent(inout) :: f_out
     class(field_t), intent(in) :: f_in
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_out_dev, f_in_dev
-    type(dim3) :: blocks, threads
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
+                                                                 f_in_dev
 
     select type (f_out)
     type is (cuda_field_t)
@@ -1957,15 +1937,12 @@ contains
       f_in_dev => f_in%data_d
     end select
 
-    blocks = dim3(self%nz_loc, 1, 1)
-    threads = dim3(self%ny_loc, 1, 1)
-
     ! cuFFT path can consume stale padded/halo entries.
     if (.not. self%use_cufftmp) f_out_dev = 0._dp
 
-    call undo_periodicity_x<<<blocks, threads>>>( & !&
-      f_out_dev, f_in_dev, self%nx_glob &
-      )
+    call check_cuda(x3d2_cuda_undo_periodicity_x( &
+                    f_out_dev, f_in_dev, size(f_out_dev, 1), size(f_out_dev, 2), &
+                    self%nx_glob, self%ny_loc, self%nz_loc), 'undo_periodicity_x')
 
   end subroutine undo_periodicity_x_cuda
 
@@ -1976,8 +1953,8 @@ contains
     class(field_t), intent(inout) :: f_out
     class(field_t), intent(in) :: f_in
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_out_dev, f_in_dev
-    type(dim3) :: blocks, threads
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
+                                                                 f_in_dev
 
     select type (f_out)
     type is (cuda_field_t)
@@ -1988,15 +1965,12 @@ contains
       f_in_dev => f_in%data_d
     end select
 
-    blocks = dim3(self%nz_loc, 1, 1)
-    threads = dim3(self%nx_loc, 1, 1)
-
     ! cuFFT path can consume stale padded/halo entries.
     if (.not. self%use_cufftmp) f_out_dev = 0._dp
 
-    call enforce_periodicity_y<<<blocks, threads>>>( & !&
-      f_out_dev, f_in_dev, self%ny_glob &
-      )
+    call check_cuda(x3d2_cuda_enforce_periodicity_y( &
+                    f_out_dev, f_in_dev, size(f_out_dev, 1), size(f_out_dev, 2), &
+                    self%nx_loc, self%ny_glob, self%nz_loc), 'enforce_periodicity_y')
 
   end subroutine enforce_periodicity_y_cuda
 
@@ -2007,8 +1981,8 @@ contains
     class(field_t), intent(inout) :: f_out
     class(field_t), intent(in) :: f_in
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_out_dev, f_in_dev
-    type(dim3) :: blocks, threads
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
+                                                                 f_in_dev
 
     select type (f_out)
     type is (cuda_field_t)
@@ -2019,15 +1993,12 @@ contains
       f_in_dev => f_in%data_d
     end select
 
-    blocks = dim3(self%nz_loc, 1, 1)
-    threads = dim3(self%nx_loc, 1, 1)
-
     ! cuFFT path can consume stale padded/halo entries.
     if (.not. self%use_cufftmp) f_out_dev = 0._dp
 
-    call undo_periodicity_y<<<blocks, threads>>>( & !&
-      f_out_dev, f_in_dev, self%ny_glob &
-      )
+    call check_cuda(x3d2_cuda_undo_periodicity_y( &
+                    f_out_dev, f_in_dev, size(f_out_dev, 1), size(f_out_dev, 2), &
+                    self%nx_loc, self%ny_glob, self%nz_loc), 'undo_periodicity_y')
 
   end subroutine undo_periodicity_y_cuda
 
@@ -2038,9 +2009,8 @@ contains
     class(field_t), intent(inout) :: f_out
     class(field_t), intent(in) :: f_in
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_out_dev, f_in_dev
-    type(dim3) :: blocks, threads
-    integer :: tpb
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
+                                                                 f_in_dev
 
     select type (f_out)
     type is (cuda_field_t)
@@ -2053,13 +2023,9 @@ contains
 
     f_out_dev = 0._dp
 
-    tpb = min(self%ny_glob, 256)
-    blocks = dim3(self%nz_loc, (self%ny_glob - 1)/tpb + 1, 1)
-    threads = dim3(tpb, 1, 1)
-
-    call enforce_periodicity_xy<<<blocks, threads>>>( & !&
-      f_out_dev, f_in_dev, self%nx_glob, self%ny_glob &
-      )
+    call check_cuda(x3d2_cuda_enforce_periodicity_xy( &
+                    f_out_dev, f_in_dev, size(f_out_dev, 1), size(f_out_dev, 2), &
+                    self%nx_glob, self%ny_glob, self%nz_loc), 'enforce_periodicity_xy')
 
   end subroutine enforce_periodicity_xy_cuda
 
@@ -2070,9 +2036,8 @@ contains
     class(field_t), intent(inout) :: f_out
     class(field_t), intent(in) :: f_in
 
-    real(dp), device, pointer, dimension(:, :, :) :: f_out_dev, f_in_dev
-    type(dim3) :: blocks, threads
-    integer :: tpb
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
+                                                                 f_in_dev
 
     select type (f_out)
     type is (cuda_field_t)
@@ -2085,13 +2050,9 @@ contains
 
     f_out_dev = 0._dp
 
-    tpb = min(self%ny_glob, 256)
-    blocks = dim3(self%nz_loc, (self%ny_glob - 1)/tpb + 1, 1)
-    threads = dim3(tpb, 1, 1)
-
-    call undo_periodicity_xy<<<blocks, threads>>>( & !&
-      f_out_dev, f_in_dev, self%nx_glob, self%ny_glob &
-      )
+    call check_cuda(x3d2_cuda_undo_periodicity_xy( &
+                    f_out_dev, f_in_dev, size(f_out_dev, 1), size(f_out_dev, 2), &
+                    self%nx_glob, self%ny_glob, self%nz_loc), 'undo_periodicity_xy')
 
   end subroutine undo_periodicity_xy_cuda
 

@@ -22,6 +22,7 @@ target_link_libraries(x3d2_cuda_ab_legacy PRIVATE x3d2_poisson)
 add_executable(test_cuda_kernels_ab ab_util.f90 ab_elementwise.f90
                ab_reorder.f90 ab_reductions.f90
                ab_boundary.f90 ab_derived.f90 ab_sources.f90
+               ab_spectral.f90
                test_cuda_kernels_ab.f90)
 set_target_properties(test_cuda_kernels_ab PROPERTIES
   Fortran_MODULE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/modules/ab")
