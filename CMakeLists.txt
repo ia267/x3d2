@@ -162,12 +162,17 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
   # installed driver and, given a driver newer than every bundled toolkit,
   # falls back to an older one (CUDA 11.8 for NVHPC 25.3 on a CUDA 13
   # driver), which cannot parse current glibc headers.
+  # The install is that of the Fortran compiler, not of the first nvfortran
+  # on PATH, and the compiler may be an MPI wrapper whose nvfortran is
+  # resolved only at run time: ask the compiler which rcfile it reads.
   if(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
-    find_program(X3D2_NVFORTRAN nvfortran)
-    if(X3D2_NVFORTRAN)
-      get_filename_component(_nvhpc_root "${X3D2_NVFORTRAN}" REALPATH)
-      get_filename_component(_nvhpc_root "${_nvhpc_root}" DIRECTORY)
-      get_filename_component(_nvhpc_root "${_nvhpc_root}/../.." ABSOLUTE)
+    execute_process(COMMAND "${CMAKE_Fortran_COMPILER}" -dryrun -V
+                    OUTPUT_VARIABLE _nvhpc_dryrun
+                    ERROR_VARIABLE _nvhpc_dryrun)
+    string(REGEX MATCH "rcfile ([^\n]*)/compilers/bin/[.]nvfortranrc" _m
+           "${_nvhpc_dryrun}")
+    if(_m)
+      get_filename_component(_nvhpc_root "${CMAKE_MATCH_1}" REALPATH)
       file(GLOB _nvhpc_nvccs "${_nvhpc_root}/cuda/*/bin/nvcc")
       set(_nvcc "")
       set(_nvcc_version "0")

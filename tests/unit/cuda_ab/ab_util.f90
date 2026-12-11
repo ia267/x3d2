@@ -2,11 +2,11 @@ module m_cuda_ab_util
   !! Helpers for the A/B harness that compares the legacy CUDA Fortran
   !! kernels with their CUDA C++ ports on identical device inputs.
   !!
-  !! Deterministic kernels are compared bit for bit. With X3D2_AB_STRICT
-  !! (the build with FMA contraction off on both sides) any difference is a
-  !! failure; otherwise the largest difference in ulp is reported and only a
-  !! difference far beyond FMA contraction fails. Kernels that reduce with
-  !! atomics are compared against a relative tolerance instead.
+  !! Deterministic kernels are compared bit for bit in every build; a
+  !! difference fails unless the case allows it, and then only with FMA
+  !! contraction off (X3D2_AB_NO_FMAD: Debug, or X3D2_CUDA_NOFMA), where
+  !! nvfortran reassociates some sums that nvcc does not. Kernels that
+  !! reduce with atomics are compared against a relative tolerance instead.
   use cudafor
   use iso_fortran_env, only: int32, int64, output_unit
   use ieee_arithmetic, only: ieee_is_nan
@@ -20,10 +20,6 @@ module m_cuda_ab_util
             ab_summary, ab_fail, ab_check
 
   integer :: n_cases = 0, n_fail = 0
-
-  !> A difference beyond this many ulp is an indexing or logic error rather
-  !> than FMA contraction, even when the build keeps FMA on.
-  integer(int64), parameter :: max_fma_ulp = 1024
 
   interface compare
     module procedure compare_real
@@ -91,6 +87,24 @@ contains
     end if
   end function ordered
 
+  pure integer(int64) function ulp_distance(x, y) result(d)
+    !! |ordered(x) - ordered(y)|, saturated at huge: across zero the
+    !! difference can exceed the int64 range (2.0 and -2.0 are 2**63 apart
+    !! in double precision).
+    real(dp), intent(in) :: x, y
+    integer(int64) :: a, b
+
+    a = ordered(x)
+    b = ordered(y)
+    if ((a >= 0) .eqv. (b >= 0)) then
+      d = abs(a - b)
+    else if (abs(a) > huge(d) - abs(b)) then
+      d = huge(d)
+    else
+      d = abs(a) + abs(b)
+    end if
+  end function ulp_distance
+
   pure logical function same_bits(x, y)
     !! Bitwise equality, except that any two NaNs match: IEEE 754 leaves
     !! the sign of a NaN result unspecified, and nvfortran adds NaNs in
@@ -108,18 +122,18 @@ contains
     end if
   end function same_bits
 
-  subroutine compare_real(name, ref_d, new_d, n, tol, strict_ulp)
+  subroutine compare_real(name, ref_d, new_d, n, tol, nofma_ulp)
     !! Compare n values of the legacy (ref_d) and C++ (new_d) outputs.
     !! Without tol the comparison is bitwise; with tol it is relative to the
-    !! largest magnitude of the reference. strict_ulp lets a case differ by
-    !! that many ulp in the X3D2_AB_STRICT build, for a kernel whose sum
-    !! nvfortran reassociates when it does not contract into FMAs; the
-    !! caller says why.
+    !! largest magnitude of the reference. Zeros of opposite sign fail
+    !! either way. nofma_ulp lets a case differ by that many ulp in the
+    !! X3D2_AB_NO_FMAD builds, for a kernel whose sum nvfortran reassociates
+    !! when it does not contract into FMAs; the caller says why.
     character(*), intent(in) :: name
     real(dp), device, intent(in) :: ref_d(*), new_d(*)
     integer, intent(in) :: n
     real(dp), intent(in), optional :: tol
-    integer, intent(in), optional :: strict_ulp
+    integer, intent(in), optional :: nofma_ulp
 
     real(dp), allocatable :: ref(:), new(:)
     integer :: i, n_diff, n_zero_sign
@@ -135,9 +149,15 @@ contains
     if (present(tol)) then
       scale = max(maxval(abs(ref)), tiny(1._dp))
       rel = maxval(abs(ref - new))/scale
-      ok = rel <= tol .and. all(ieee_same_class(ref, new))
+      n_zero_sign = count(ref == 0 .and. new == 0 .and. &
+                          (sign(1._dp, ref) /= sign(1._dp, new)))
+      ok = rel <= tol .and. all(ieee_same_class(ref, new)) &
+           .and. n_zero_sign == 0
       write (output_unit, '(a, a, a, es10.3, a, es10.3, a)') 'AB ', name, &
         ': TOLERANCE rel=', rel, ' (tol ', tol, ')'
+      if (n_zero_sign > 0) &
+        write (output_unit, '(a, a, a, i0, a)') 'AB ', name, ': ', &
+        n_zero_sign, ' zeros of opposite sign'
       if (.not. ok) call ab_fail(name)
       return
     end if
@@ -151,7 +171,7 @@ contains
       if (ref(i) /= ref(i) .or. new(i) /= new(i)) then
         max_ulp = huge(max_ulp)
       else
-        ulp = abs(ordered(ref(i)) - ordered(new(i)))
+        ulp = ulp_distance(ref(i), new(i))
         if (ulp == 0) then
           ! +0.0 against -0.0: FMA contraction rounds a zero result to +0
           ! either way, so this is a logic difference, such as a branch
@@ -176,14 +196,12 @@ contains
       call ab_fail(name)
       return
     end if
-#ifdef X3D2_AB_STRICT
-    if (present(strict_ulp)) then
-      if (max_ulp <= strict_ulp) return
+#ifdef X3D2_AB_NO_FMAD
+    if (present(nofma_ulp)) then
+      if (max_ulp <= nofma_ulp) return
     end if
-    call ab_fail(name)
-#else
-    if (max_ulp > max_fma_ulp) call ab_fail(name)
 #endif
+    call ab_fail(name)
   end subroutine compare_real
 
   elemental logical function ieee_same_class(x, y)

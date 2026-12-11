@@ -93,8 +93,8 @@ contains
                     n_groups), 'x3d2_cuda_smagorinsky_from_gradients')
     ! Without FMAs nvfortran reassociates the six-term strain sum, and
     ! differently at -O0 and at -O3; the C++ adds it left to right, as
-    ! nvfortran does when it contracts. Bitwise in the default builds.
-    call compare('derived: smagorinsky', ref_d, new_d, n, strict_ulp=2)
+    ! nvfortran does when it contracts. Bitwise in Release.
+    call compare('derived: smagorinsky', ref_d, new_d, n, nofma_ulp=2)
 
     ! The eddy viscosity is ml_d, half of it not positive
     ref_d = out; new_d = out
