@@ -128,10 +128,10 @@ contains
 
   pure function spectral_extra_bytes_110(n_spec, cdims) result(nbytes8)
     !! 110-case bytes on top of the waves_dev slab (never runs at num_gpus>1 in
-    !! this solver): a SECOND complex array of the same spectral shape n_spec,
-    !! c_dev (src/backend/cuda/poisson_fft.f90:416-418), plus a real,
-    !! globally-shaped transposed workspace r_dev_110 (:414), which has the
-    !! same total element count as cdims, just permuted.
+    !! this solver): the plain cuFFT buffers that x3d2_fft_alloc takes, a
+    !! SECOND complex array of the same spectral shape n_spec plus a real,
+    !! globally-shaped transposed input [nz, nx, ny], which has the same
+    !! total element count as cdims, just permuted.
     integer, intent(in) :: n_spec(3), cdims(3)
     integer(i8) :: nbytes8
 
