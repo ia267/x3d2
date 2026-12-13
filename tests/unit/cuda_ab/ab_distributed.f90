@@ -7,8 +7,10 @@ module m_cuda_ab_distributed
   !! every operation, with v2p (n_rhs = n_tds + 1 on a last rank) and p2v,
   !! on a randomly stretched line. The pentadiagonal cases use
   !! compact10_penta operators with Dirichlet, both Neumann symmetries and
-  !! periodic ends. The reduced-solve cases use random factors, with the
-  !! pivots kept away from zero, for several rank counts and positions.
+  !! periodic ends, and a periodic line of the longest length the shared
+  !! buffer allows; a longer one must be refused. The reduced-solve cases
+  !! use random factors, with the pivots kept away from zero, for several
+  !! rank counts and positions.
   !!
   !! The inputs are uniform in [-1, 1) with -0.0, subnormals and large values
   !! mixed in. du and u have different padded lengths, and every output
@@ -36,7 +38,7 @@ module m_cuda_ab_distributed
     legacy_pack => pack_reduced_rows, legacy_solve => solve_reduced_lines, &
     legacy_penta_full => der_penta_full, &
     legacy_penta_periodic => der_penta_periodic
-  use m_cuda_ab_util, only: fill_random, compare
+  use m_cuda_ab_util, only: fill_random, compare, ab_check
 
   implicit none
 
@@ -46,6 +48,9 @@ module m_cuda_ab_distributed
   integer, parameter :: n_groups = 5, n_halo = 4
   integer, parameter :: du_pad = 3, u_pad = 1 ! extra points past n_rhs
   real(dp), parameter :: filter_alpha = 0.47_dp
+  ! The longest line of the periodic pentadiagonal solve: the size of its
+  ! shared buffer, penta_n_max in distributed.cu
+  integer, parameter :: penta_n_max = 1024
 
 contains
 
@@ -93,6 +98,8 @@ contains
       call penta_case(BC_DIRICHLET, .false., n, .true.)
       call penta_case(BC_PERIODIC, .false., n, .true.)
     end do
+    call penta_case(BC_PERIODIC, .false., penta_n_max, .false.)
+    call penta_too_long()
 
     call reduced_case(1, 0)
     call reduced_case(2, 1)
@@ -411,6 +418,38 @@ contains
                    size(ref_d))
     end if
   end subroutine penta_case
+
+  subroutine penta_too_long()
+    !! The periodic pentadiagonal launcher refuses a line longer than its
+    !! shared buffer, with cudaErrorInvalidValue and du untouched. The
+    !! legacy kernel would overrun the buffer, so it is not run.
+    integer, parameter :: n_tds = penta_n_max + 1
+
+    type(cuda_tdsops_t) :: op
+    real(dp), allocatable :: u(:, :, :), halo(:, :, :)
+    real(dp), device, allocatable :: u_d(:, :, :), h_d(:, :, :), &
+                                     ref_d(:, :, :), new_d(:, :, :)
+    integer :: rc
+
+    op = cuda_tdsops_t(n_tds, 1._dp/n_tds, 'first-deriv', &
+                       'compact10_penta', BC_PERIODIC, BC_PERIODIC)
+    allocate (u(SZ, n_tds, n_groups), halo(SZ, n_halo, n_groups))
+    call fill_random(u, size(u), 801)
+    call fill_random(halo, size(halo), 802)
+    allocate (u_d, source=u); allocate (h_d, source=halo)
+    call fill_random(u, size(u), 803)
+    allocate (ref_d, source=u); allocate (new_d, source=u)
+
+    rc = x3d2_cuda_der_penta_periodic( &
+         new_d, n_tds, u_d, n_tds, h_d, h_d, n_tds, n_tds, op%coeffs_s_dev, &
+         op%coeffs_e_dev, op%coeffs_dev, op%dist_fw_dev, op%dist_af_dev, &
+         op%dist_sa_dev, op%dist_bw_dev, op%beta, op%beta_lhs_s, op%alpha, &
+         n_groups)
+    call ab_check('distributed: penta_periodic n_tds > penta_n_max refused', &
+                  rc == cudaErrorInvalidValue)
+    call compare('distributed: penta_periodic n_tds > penta_n_max du kept', &
+                 ref_d, new_d, size(ref_d))
+  end subroutine penta_too_long
 
   subroutine randomise(op, seed)
     !! Replace the operator's device coefficient arrays with random values.
