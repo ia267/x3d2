@@ -11,7 +11,8 @@ module m_cuda_exec_dist
                                  x3d2_cuda_der_univ_subs_exact, &
                                  x3d2_cuda_transeq_3fused_dist, &
                                  x3d2_cuda_transeq_3fused_subs, &
-                                 der_penta_full, der_penta_periodic
+                                 x3d2_cuda_der_penta_full, &
+                                 x3d2_cuda_der_penta_periodic
   use m_cuda_sendrecv, only: sendrecv_fields, sendrecv_3fields
   use m_cuda_tdsops, only: cuda_tdsops_t
 
@@ -163,8 +164,8 @@ contains
     )
     !! Single-GPU non-periodic pentadiagonal compact-FD solve.
     !!
-    !! Calls der_penta_full which does the complete forward+backward Thomas
-    !! (5-band LU) in one kernel launch. No MPI exchange needed for single-GPU.
+    !! One launch of der_penta_full does the complete forward and backward
+    !! solve (5-band LU). No MPI exchange needed for single-GPU.
     !! For multi-GPU periodic extension, a distributed pentadiag reduction
     !! algorithm would be required (future work).
     implicit none
@@ -175,13 +176,13 @@ contains
     type(cuda_tdsops_t), intent(in) :: tdsops
     type(dim3), intent(in) :: blocks, threads
 
-    call der_penta_full<<<blocks, threads>>>( & !&
-      du, u, u_recv_s, u_recv_e, &
-      tdsops%n_tds, tdsops%n_rhs, &
-      tdsops%coeffs_s_dev, tdsops%coeffs_e_dev, tdsops%coeffs_dev, &
-      tdsops%dist_fw_dev, tdsops%dist_af_dev, tdsops%dist_sa_dev, &
-      tdsops%dist_bw_dev, real(tdsops%beta, dp), real(tdsops%beta_lhs_s, dp) &
-      )
+    call check_cuda(x3d2_cuda_der_penta_full( &
+                    du, size(du, 2), u, size(u, 2), u_recv_s, u_recv_e, &
+                    tdsops%n_tds, tdsops%n_rhs, tdsops%coeffs_s_dev, &
+                    tdsops%coeffs_e_dev, tdsops%coeffs_dev, &
+                    tdsops%dist_fw_dev, tdsops%dist_af_dev, &
+                    tdsops%dist_sa_dev, tdsops%dist_bw_dev, tdsops%beta, &
+                    tdsops%beta_lhs_s, blocks%x), 'x3d2_cuda_der_penta_full')
 
   end subroutine exec_dist_penta_compact
 
@@ -199,14 +200,14 @@ contains
     type(cuda_tdsops_t), intent(in) :: tdsops
     type(dim3), intent(in) :: blocks, threads
 
-    call der_penta_periodic<<<blocks, threads>>>( & !&
-      du, u, u_recv_s, u_recv_e, &
-      tdsops%n_tds, tdsops%n_rhs, &
-      tdsops%coeffs_s_dev, tdsops%coeffs_e_dev, tdsops%coeffs_dev, &
-      tdsops%dist_fw_dev, tdsops%dist_af_dev, tdsops%dist_sa_dev, &
-      tdsops%dist_bw_dev, real(tdsops%beta, dp), real(tdsops%beta_lhs_s, dp), &
-      real(tdsops%alpha, dp), real(tdsops%beta, dp) &
-      )
+    call check_cuda(x3d2_cuda_der_penta_periodic( &
+                    du, size(du, 2), u, size(u, 2), u_recv_s, u_recv_e, &
+                    tdsops%n_tds, tdsops%n_rhs, tdsops%coeffs_s_dev, &
+                    tdsops%coeffs_e_dev, tdsops%coeffs_dev, &
+                    tdsops%dist_fw_dev, tdsops%dist_af_dev, &
+                    tdsops%dist_sa_dev, tdsops%dist_bw_dev, tdsops%beta, &
+                    tdsops%beta_lhs_s, tdsops%alpha, blocks%x), &
+                    'x3d2_cuda_der_penta_periodic')
 
   end subroutine exec_dist_penta_periodic
 

@@ -2,11 +2,12 @@ module m_cuda_ab_distributed
   !! A/B cases for the distributed compact solve (kernels/distributed.cu).
   !!
   !! The derivative and transport cases use real cuda_tdsops_t operators, as
-  !! a decomposed
-  !! direction builds them: halo ends on an inner rank, and a physical end
-  !! (Dirichlet or Neumann) on the first or last rank, for every operation,
-  !! with v2p (n_rhs = n_tds + 1 on a last rank) and p2v, on a randomly
-  !! stretched line. The reduced-solve cases use random factors, with the
+  !! a decomposed direction builds them: halo ends on an inner rank, and a
+  !! physical end (Dirichlet or Neumann) on the first or last rank, for
+  !! every operation, with v2p (n_rhs = n_tds + 1 on a last rank) and p2v,
+  !! on a randomly stretched line. The pentadiagonal cases use
+  !! compact10_penta operators with Dirichlet, both Neumann symmetries and
+  !! periodic ends. The reduced-solve cases use random factors, with the
   !! pivots kept away from zero, for several rank counts and positions.
   !!
   !! The inputs are uniform in [-1, 1) with -0.0, subnormals and large values
@@ -14,7 +15,7 @@ module m_cuda_ab_distributed
   !! starts from random data and is compared bit for bit over the whole array.
   use cudafor
 
-  use m_common, only: dp, BC_HALO, BC_NEUMANN, BC_DIRICHLET
+  use m_common, only: dp, BC_HALO, BC_NEUMANN, BC_DIRICHLET, BC_PERIODIC
   use m_cuda_common, only: SZ
   use m_cuda_errors, only: check_cuda
   use m_cuda_tdsops, only: cuda_tdsops_t
@@ -24,13 +25,17 @@ module m_cuda_ab_distributed
                                  x3d2_cuda_transeq_3fused_dist, &
                                  x3d2_cuda_transeq_3fused_subs, &
                                  x3d2_cuda_pack_reduced_rows, &
-                                 x3d2_cuda_solve_reduced_lines
+                                 x3d2_cuda_solve_reduced_lines, &
+                                 x3d2_cuda_der_penta_full, &
+                                 x3d2_cuda_der_penta_periodic
   use m_legacy_cuda_kernels_dist, only: &
     legacy_dist => der_univ_dist, legacy_subs => der_univ_subs, &
     legacy_subs_exact => der_univ_subs_exact, &
     legacy_transeq_dist => transeq_3fused_dist, &
     legacy_transeq_subs => transeq_3fused_subs, &
-    legacy_pack => pack_reduced_rows, legacy_solve => solve_reduced_lines
+    legacy_pack => pack_reduced_rows, legacy_solve => solve_reduced_lines, &
+    legacy_penta_full => der_penta_full, &
+    legacy_penta_periodic => der_penta_periodic
   use m_cuda_ab_util, only: fill_random, compare
 
   implicit none
@@ -78,6 +83,15 @@ contains
       call transeq_case(BC_DIRICHLET, BC_HALO, n)
       call transeq_case(BC_HALO, BC_NEUMANN, n)
       call transeq_case(BC_HALO, BC_HALO, n, random_coeffs=.true.)
+    end do
+
+    do n = 13, 37, 24
+      call penta_case(BC_DIRICHLET, .false., n, .false.)
+      call penta_case(BC_NEUMANN, .true., n, .false.)
+      call penta_case(BC_NEUMANN, .false., n, .false.)
+      call penta_case(BC_PERIODIC, .false., n, .false.)
+      call penta_case(BC_DIRICHLET, .false., n, .true.)
+      call penta_case(BC_PERIODIC, .false., n, .true.)
     end do
 
     call reduced_case(1, 0)
@@ -250,14 +264,18 @@ contains
     call fill_random(halo, size(halo), 603 + n_tds, specials=.true.)
     call fill_random(out, size(out), 604 + n_tds)
     call fill_random(edge, size(edge), 605 + n_tds)
-    allocate (u_d, source=uv(:, :, :, 1)); allocate (v_d, source=uv(:, :, :, 2))
+    allocate (u_d, source=uv(:, :, :, 1))
+    allocate (v_d, source=uv(:, :, :, 2))
     allocate (u_s, source=halo(:, :, :, 1))
     allocate (u_e, source=halo(:, :, :, 2))
     allocate (v_s, source=halo(:, :, :, 3))
     allocate (v_e, source=halo(:, :, :, 4))
-    allocate (r1, source=out(:, :, :, 1)); allocate (n1, source=out(:, :, :, 1))
-    allocate (r2, source=out(:, :, :, 2)); allocate (n2, source=out(:, :, :, 2))
-    allocate (r3, source=out(:, :, :, 3)); allocate (n3, source=out(:, :, :, 3))
+    allocate (r1, source=out(:, :, :, 1))
+    allocate (n1, source=out(:, :, :, 1))
+    allocate (r2, source=out(:, :, :, 2))
+    allocate (n2, source=out(:, :, :, 2))
+    allocate (r3, source=out(:, :, :, 3))
+    allocate (n3, source=out(:, :, :, 3))
     ! The send buffers, then the received values
     allocate (rs, source=edge(:, :, :, 1:6))
     allocate (ns, source=edge(:, :, :, 1:6))
@@ -320,6 +338,79 @@ contains
                     'x3d2_cuda_transeq_3fused_subs')
     call compare('distributed: transeq_subs'//trim(tag), r1, n1, size(r1))
   end subroutine transeq_case
+
+  subroutine penta_case(bc, sym, n_tds, random_coeffs)
+    !! The pentadiagonal solve of a compact10_penta operator with the same
+    !! boundary condition at both ends: der_penta_periodic for BC_PERIODIC,
+    !! der_penta_full otherwise. With random_coeffs, the coefficient arrays
+    !! and the scalars beta, beta_lhs_s and alpha are random.
+    integer, value :: bc, n_tds
+    logical, intent(in) :: sym, random_coeffs
+
+    type(cuda_tdsops_t) :: op
+    real(dp), allocatable :: u(:, :, :), du(:, :, :), halo(:, :, :, :), &
+                             scalars(:)
+    real(dp), device, allocatable :: u_d(:, :, :), u_s(:, :, :), &
+                                     u_e(:, :, :), ref_d(:, :, :), &
+                                     new_d(:, :, :)
+    real(dp) :: beta, beta_s, alpha
+    integer :: du_n2, u_n2, n_rhs
+    character(96) :: tag
+
+    op = cuda_tdsops_t(n_tds, 1._dp/n_tds, 'first-deriv', 'compact10_penta', &
+                       bc, bc, sym=sym)
+    n_rhs = op%n_rhs
+    beta = op%beta; beta_s = op%beta_lhs_s; alpha = op%alpha
+
+    write (tag, '("bc=", i0, " sym=", l1, " n_tds=", i0)') bc, sym, n_tds
+    if (random_coeffs) then
+      call randomise(op, 705 + n_tds)
+      allocate (scalars(3))
+      call fill_random(scalars, 3, 706 + n_tds)
+      beta = scalars(1); beta_s = scalars(2); alpha = scalars(3)
+      tag = 'random '//tag
+    end if
+    du_n2 = n_rhs + du_pad
+    u_n2 = n_rhs + u_pad
+
+    allocate (u(SZ, u_n2, n_groups), du(SZ, du_n2, n_groups))
+    allocate (halo(SZ, n_halo, n_groups, 2))
+    call fill_random(u, size(u), 701 + n_tds, specials=.true.)
+    call fill_random(halo, size(halo), 702 + n_tds, specials=.true.)
+    call fill_random(du, size(du), 703 + n_tds)
+    allocate (u_d, source=u)
+    allocate (u_s, source=halo(:, :, :, 1))
+    allocate (u_e, source=halo(:, :, :, 2))
+    allocate (ref_d, source=du); allocate (new_d, source=du)
+
+    if (bc == BC_PERIODIC) then
+      call legacy_penta_periodic<<<n_groups, SZ>>>( & !&
+        ref_d, u_d, u_s, u_e, n_tds, n_rhs, op%coeffs_s_dev, &
+        op%coeffs_e_dev, op%coeffs_dev, op%dist_fw_dev, op%dist_af_dev, &
+        op%dist_sa_dev, op%dist_bw_dev, beta, beta_s, alpha, beta)
+      call check_cuda(x3d2_cuda_der_penta_periodic( &
+                      new_d, du_n2, u_d, u_n2, u_s, u_e, n_tds, n_rhs, &
+                      op%coeffs_s_dev, op%coeffs_e_dev, op%coeffs_dev, &
+                      op%dist_fw_dev, op%dist_af_dev, op%dist_sa_dev, &
+                      op%dist_bw_dev, beta, beta_s, alpha, n_groups), &
+                      'x3d2_cuda_der_penta_periodic')
+      call compare('distributed: penta_periodic '//trim(tag), ref_d, new_d, &
+                   size(ref_d))
+    else
+      call legacy_penta_full<<<n_groups, SZ>>>( & !&
+        ref_d, u_d, u_s, u_e, n_tds, n_rhs, op%coeffs_s_dev, &
+        op%coeffs_e_dev, op%coeffs_dev, op%dist_fw_dev, op%dist_af_dev, &
+        op%dist_sa_dev, op%dist_bw_dev, beta, beta_s)
+      call check_cuda(x3d2_cuda_der_penta_full( &
+                      new_d, du_n2, u_d, u_n2, u_s, u_e, n_tds, n_rhs, &
+                      op%coeffs_s_dev, op%coeffs_e_dev, op%coeffs_dev, &
+                      op%dist_fw_dev, op%dist_af_dev, op%dist_sa_dev, &
+                      op%dist_bw_dev, beta, beta_s, n_groups), &
+                      'x3d2_cuda_der_penta_full')
+      call compare('distributed: penta_full '//trim(tag), ref_d, new_d, &
+                   size(ref_d))
+    end if
+  end subroutine penta_case
 
   subroutine randomise(op, seed)
     !! Replace the operator's device coefficient arrays with random values.

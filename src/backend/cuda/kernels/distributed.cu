@@ -418,6 +418,186 @@ __global__ void solve_reduced_lines(
   x_e[l] = fmadd(-fact, z[2 * me + 1], row(2 * me + 1));
 }
 
+// The pentadiagonal compact solves of one subdomain (compact10_penta and
+// pentadiag): the right-hand side from u and its halos as in der_univ_dist,
+// then the banded LU solve. The lower factor has the bands faf (first) and
+// fsa (second) and a unit diagonal; the upper one has the reciprocal
+// diagonal ffr, the first band fbw and the constant second band beta, with
+// beta_s in row 0 (the Neumann variants change it). The coefficient arrays
+// are those of cuda_tdsops_t: ffr = dist_fw, faf = dist_af, fsa = dist_sa,
+// fbw = dist_bw.
+struct PentaLU {
+  const real_t *ffr, *faf, *fsa, *fbw;
+  real_t beta, beta_s;
+
+  // x(j) of the upper solve from y(j) and the next two unknowns.
+  __device__ __forceinline__ real_t back(real_t y, real_t x1, real_t x2,
+                                         real_t b, int j) const {
+    return fmadd(-b, x2, fmadd(-fbw[j], x1, y)) * ffr[j];
+  }
+};
+
+// One lower-solve step: y(j) from the right-hand side and y(j-1), y(j-2).
+__device__ __forceinline__ real_t penta_lower(const PentaLU &lu, real_t rhs,
+                                              real_t y1, real_t y2, int j) {
+  return fmadd(-lu.fsa[j], y2, fmadd(-lu.faf[j], y1, rhs));
+}
+
+// du = A^-1 rhs(u) on the line of lane i of group b, A without the corners.
+__device__ __forceinline__ void penta_solve_line(
+    Pencil<real_t> du, const LineWithHalos &u, int i, int b, int n_tds,
+    const real_t *coeffs_s, const real_t *coeffs_e, const real_t *coeffs,
+    const PentaLU &lu) {
+  const int n_rhs = u.n_rhs;
+
+  // The bulk stencil has 7 points, entries 1..7 of the 9.
+  real_t c[n_stencil];
+#pragma unroll
+  for (int k = 0; k < n_stencil; ++k) c[k] = coeffs[k];
+
+  // The right-hand side and the lower solve together, row by row.
+  real_t y2 = start_row<0>(coeffs_s, u, i, b);
+  du(i, 0, b) = y2;
+  real_t y1 = fmadd(-lu.faf[1], y2, start_row<1>(coeffs_s, u, i, b));
+  du(i, 1, b) = y1;
+  auto step = [&](real_t rhs, int j) {
+    const real_t y = penta_lower(lu, rhs, y1, y2, j);
+    du(i, j, b) = y;
+    y2 = y1;
+    y1 = y;
+  };
+  step(start_row<2>(coeffs_s, u, i, b), 2);
+  step(start_row<3>(coeffs_s, u, i, b), 3);
+  for (int j = 4; j < n_rhs - 4; ++j)
+    step(stencil_sum<7>(
+             [&](int k) { return Term{c[k + 1], u.u(i, j - 3 + k, b)}; }),
+         j);
+  int j = n_rhs - 4;
+  step(end_row<0>(coeffs_e, u, i, j, b), j);
+  ++j;
+  step(end_row<1>(coeffs_e, u, i, j, b), j);
+  ++j;
+  step(end_row<2>(coeffs_e, u, i, j, b), j);
+  ++j;
+  step(end_row<3>(coeffs_e, u, i, j, b), j);
+
+  // The upper solve.
+  real_t x2 = du(i, n_tds - 1, b) * lu.ffr[n_tds - 1];
+  du(i, n_tds - 1, b) = x2;
+  real_t x1 =
+      fmadd(-lu.fbw[n_tds - 2], x2, du(i, n_tds - 2, b)) * lu.ffr[n_tds - 2];
+  du(i, n_tds - 2, b) = x1;
+  for (int j = n_tds - 3; j >= 1; --j) {
+    const real_t x = lu.back(du(i, j, b), x1, x2, lu.beta, j);
+    du(i, j, b) = x;
+    x2 = x1;
+    x1 = x;
+  }
+  du(i, 0, b) = lu.back(du(i, 0, b), x1, x2, lu.beta_s, 0);
+}
+
+__global__ void der_penta_full(Pencil<real_t> du, LineWithHalos u, int n_tds,
+                               const real_t *__restrict__ coeffs_s,
+                               const real_t *__restrict__ coeffs_e,
+                               const real_t *__restrict__ coeffs, PentaLU lu) {
+  penta_solve_line(du, u, threadIdx.x, blockIdx.x, n_tds, coeffs_s, coeffs_e,
+                   coeffs, lu);
+}
+
+// The longest line of the periodic solve, whose corrections Z are kept in
+// shared memory.
+constexpr int penta_n_max = 1024;
+
+// The periodic solve by Sherman-Morrison-Woodbury: the cyclic matrix is
+// A + U C with U = [e_0 | e_1 | e_(n-2) | e_(n-1)] and C holding the six
+// corner entries (alpha and lu.beta), so with Z = A^-1 U and y = A^-1 rhs,
+// x = y - Z c where (I + C Z) c = C y. Lanes 0..3 compute the columns of Z,
+// the same for every lane, and each lane then solves its 4x4 system.
+__global__ void der_penta_periodic(Pencil<real_t> du, LineWithHalos u,
+                                   int n_tds,
+                                   const real_t *__restrict__ coeffs_s,
+                                   const real_t *__restrict__ coeffs_e,
+                                   const real_t *__restrict__ coeffs,
+                                   PentaLU lu, real_t alpha) {
+  __shared__ real_t z_sh[4][penta_n_max];
+  const int i = threadIdx.x;
+  const int b = blockIdx.x;
+
+  penta_solve_line(du, u, i, b, n_tds, coeffs_s, coeffs_e, coeffs, lu);
+
+  // Column k of Z = A^-1 e_p, the same solve as the lines'.
+  if (i < 4) {
+    real_t *z = z_sh[i];
+    const int p = i < 2 ? i : n_tds - 4 + i;
+    for (int j = 0; j < n_tds; ++j) z[j] = 0;
+    z[p] = 1;
+    z[1] = fmadd(-lu.faf[1], z[0], z[1]);
+    for (int j = 2; j < n_tds; ++j)
+      z[j] = penta_lower(lu, z[j], z[j - 1], z[j - 2], j);
+    z[n_tds - 1] = z[n_tds - 1] * lu.ffr[n_tds - 1];
+    z[n_tds - 2] = fmadd(-lu.fbw[n_tds - 2], z[n_tds - 1], z[n_tds - 2]) *
+                   lu.ffr[n_tds - 2];
+    for (int j = n_tds - 3; j >= 1; --j)
+      z[j] = lu.back(z[j], z[j + 1], z[j + 2], lu.beta, j);
+    z[0] = lu.back(z[0], z[1], z[2], lu.beta_s, 0);
+  }
+  __syncthreads();
+
+  // M = I + C Z, row-major m[r][k].
+  const int nl = n_tds - 1;
+  const real_t beta = lu.beta;
+  real_t m[4][4];
+#pragma unroll
+  for (int k = 0; k < 4; ++k) {
+    const real_t *z = z_sh[k];
+    m[0][k] = fmadd(alpha, z[nl], beta * z[nl - 1]);
+    m[1][k] = beta * z[nl];
+    m[2][k] = beta * z[0];
+    m[3][k] = fmadd(beta, z[1], alpha * z[0]);
+  }
+  // The diagonal entries are 1 + beta*z + alpha*z, summed left to right.
+  m[0][0] = fmadd(alpha, z_sh[0][nl], fmadd(beta, z_sh[0][nl - 1], 1));
+  m[1][1] = fmadd(beta, z_sh[1][nl], 1);
+  m[2][2] = fmadd(beta, z_sh[2][0], 1);
+  m[3][3] = fmadd(beta, z_sh[3][1], fmadd(alpha, z_sh[3][0], 1));
+
+  // Doolittle LU of M without pivoting, in place.
+#pragma unroll
+  for (int k = 0; k < 3; ++k) {
+#pragma unroll
+    for (int r = k + 1; r < 4; ++r) {
+      m[r][k] = m[r][k] / m[k][k];
+#pragma unroll
+      for (int q = k + 1; q < 4; ++q)
+        m[r][q] = fmadd(-m[r][k], m[k][q], m[r][q]);
+    }
+  }
+
+  // c = M^-1 C y.
+  const real_t y0 = du(i, 0, b), y1 = du(i, 1, b);
+  const real_t yl1 = du(i, nl - 1, b), yl = du(i, nl, b);
+  real_t t[4] = {fmadd(alpha, yl, beta * yl1), beta * yl, beta * y0,
+                 fmadd(beta, y1, alpha * y0)};
+#pragma unroll
+  for (int r = 1; r < 4; ++r)
+#pragma unroll
+    for (int k = 0; k < r; ++k) t[r] = fmadd(-m[r][k], t[k], t[r]);
+#pragma unroll
+  for (int r = 3; r >= 0; --r) {
+#pragma unroll
+    for (int k = r + 1; k < 4; ++k) t[r] = fmadd(-m[r][k], t[k], t[r]);
+    t[r] = t[r] / m[r][r];
+  }
+
+  // x = y - Z c.
+  for (int j = 0; j < n_tds; ++j) {
+    real_t x = du(i, j, b);
+#pragma unroll
+    for (int k = 0; k < 4; ++k) x = fmadd(-z_sh[k][j], t[k], x);
+    du(i, j, b) = x;
+  }
+}
+
 }  // namespace
 
 // du is (SZ, du_n2, n_groups) and u (SZ, u_n2, n_groups); the coefficient
@@ -521,5 +701,36 @@ extern "C" int x3d2_cuda_solve_reduced_lines(real_t *x_s, real_t *x_e,
                                              int np, int me, int nl) {
   solve_reduced_lines<<<ceil_div(nl, SZ), SZ>>>(x_s, x_e, rows, lo, den, cp, z,
                                                 corner_g, zfac, np, me, nl);
+  X3D2_LAUNCH_RETURN();
+}
+
+// The pentadiagonal solves of one subdomain; du is (SZ, du_n2, n_groups)
+// and u (SZ, u_n2, n_groups), with ffr = dist_fw, faf = dist_af,
+// fsa = dist_sa and fbw = dist_bw of the cuda_tdsops_t.
+extern "C" int x3d2_cuda_der_penta_full(
+    real_t *du, int du_n2, const real_t *u, int u_n2, const real_t *u_s,
+    const real_t *u_e, int n_tds, int n_rhs, const real_t *coeffs_s,
+    const real_t *coeffs_e, const real_t *coeffs, const real_t *ffr,
+    const real_t *faf, const real_t *fsa, const real_t *fbw, real_t beta,
+    real_t beta_s, int n_groups) {
+  const LineWithHalos line{{u, u_n2}, {u_s, n_halo}, {u_e, n_halo}, n_rhs};
+  der_penta_full<<<n_groups, SZ>>>({du, du_n2}, line, n_tds, coeffs_s, coeffs_e,
+                                   coeffs, {ffr, faf, fsa, fbw, beta, beta_s});
+  X3D2_LAUNCH_RETURN();
+}
+
+// As x3d2_cuda_der_penta_full, for the cyclic matrix with corner entries
+// alpha and beta; n_tds is at most penta_n_max.
+extern "C" int x3d2_cuda_der_penta_periodic(
+    real_t *du, int du_n2, const real_t *u, int u_n2, const real_t *u_s,
+    const real_t *u_e, int n_tds, int n_rhs, const real_t *coeffs_s,
+    const real_t *coeffs_e, const real_t *coeffs, const real_t *ffr,
+    const real_t *faf, const real_t *fsa, const real_t *fbw, real_t beta,
+    real_t beta_s, real_t alpha, int n_groups) {
+  if (n_tds > penta_n_max) return (int)cudaErrorInvalidValue;
+  const LineWithHalos line{{u, u_n2}, {u_s, n_halo}, {u_e, n_halo}, n_rhs};
+  der_penta_periodic<<<n_groups, SZ>>>(
+      {du, du_n2}, line, n_tds, coeffs_s, coeffs_e, coeffs,
+      {ffr, faf, fsa, fbw, beta, beta_s}, alpha);
   X3D2_LAUNCH_RETURN();
 }
