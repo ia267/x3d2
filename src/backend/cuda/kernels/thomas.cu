@@ -12,56 +12,13 @@
 //
 // The arithmetic follows nvfortran's evaluation order, so the results are
 // bitwise those of the CUDA Fortran kernels. The stencil sums are
-// stencil_sum (see there); x - y*z fuses the product, and p1 - p2 of two
+// stencil_sum (common.cuh); x - y*z fuses the product, and p1 - p2 of two
 // products fuses the left one.
 #include "common.cuh"
 
 using namespace x3d2;
 
 namespace {
-
-constexpr int n_stencil = 9;
-
-// One term c*u of a stencil sum.
-struct Term {
-  real_t c, u;
-};
-
-// The stencil sum t(0) + t(1) + ... + t(len-1) of the products c*u, as
-// nvfortran evaluates the left-to-right Fortran sum: with contraction each
-// product is fused into the running total; without it (Debug and
-// X3D2_CUDA_NOFMA builds, at -O0 and -O3 alike) the sum is regrouped as
-// (t0 + t1) + (((t2 + t3) + t4) + ... + t(len-1)), read from the SASS.
-template <int len, typename Terms>
-__device__ __forceinline__ real_t stencil_sum(Terms t) {
-  static_assert(len >= 4, "stencil sums have at least four terms");
-#ifdef X3D2_NO_FMAD
-  Term a = t(2), b = t(3);
-  real_t tail = a.c * a.u + b.c * b.u;
-#pragma unroll
-  for (int k = 4; k < len; ++k) {
-    a = t(k);
-    tail = tail + a.c * a.u;
-  }
-  a = t(0);
-  b = t(1);
-  return (a.c * a.u + b.c * b.u) + tail;
-#else
-  Term a = t(0);
-  real_t acc = a.c * a.u;
-#pragma unroll
-  for (int k = 1; k < len; ++k) {
-    a = t(k);
-    acc = fma(a.c, a.u, acc);
-  }
-  return acc;
-#endif
-}
-
-// Entry k of row r (0-based) of a (9, 4) boundary stencil array.
-__device__ __forceinline__ real_t stencil(const real_t *c, int k, int r) {
-  return load_ro(c + F2(k, r, n_stencil));
-}
 
 // Row r of the first four: stencil entries 4-r..8 on u(0..4+r).
 template <int r>

@@ -16,6 +16,7 @@ program test_cuda_kernels_ab
   use m_cuda_ab_sources, only: ab_sources
   use m_cuda_ab_spectral, only: ab_spectral
   use m_cuda_ab_thomas, only: ab_thomas
+  use m_cuda_ab_distributed, only: ab_distributed
 
   implicit none
 
@@ -31,6 +32,7 @@ program test_cuda_kernels_ab
   call ab_sources()
   call ab_spectral()
   call ab_thomas()
+  call ab_distributed()
 
   call ab_summary()
 

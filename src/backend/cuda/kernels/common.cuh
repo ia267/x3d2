@@ -155,6 +155,51 @@ __device__ __forceinline__ real_t fmadd(real_t a, real_t b, real_t c) {
 #endif
 }
 
+// The compact schemes' explicit stencils are 9 wide (n_halo = 4), with the
+// first and last four rows in (9, 4) arrays coeffs_s/coeffs_e.
+constexpr int n_stencil = 9;
+
+// One term c*u of a stencil sum.
+struct Term {
+  real_t c, u;
+};
+
+// The stencil sum t(0) + t(1) + ... + t(len-1) of the products c*u, as
+// nvfortran evaluates the left-to-right Fortran sum: with contraction each
+// product is fused into the running total; without it (Debug and
+// X3D2_CUDA_NOFMA builds, at -O0 and -O3 alike) the sum is regrouped as
+// (t0 + t1) + (((t2 + t3) + t4) + ... + t(len-1)), read from the SASS.
+template <int len, typename Terms>
+__device__ __forceinline__ real_t stencil_sum(Terms t) {
+  static_assert(len >= 4, "stencil sums have at least four terms");
+#ifdef X3D2_NO_FMAD
+  Term a = t(2), b = t(3);
+  real_t tail = a.c * a.u + b.c * b.u;
+#pragma unroll
+  for (int k = 4; k < len; ++k) {
+    a = t(k);
+    tail = tail + a.c * a.u;
+  }
+  a = t(0);
+  b = t(1);
+  return (a.c * a.u + b.c * b.u) + tail;
+#else
+  Term a = t(0);
+  real_t acc = a.c * a.u;
+#pragma unroll
+  for (int k = 1; k < len; ++k) {
+    a = t(k);
+    acc = fma(a.c, a.u, acc);
+  }
+  return acc;
+#endif
+}
+
+// Entry k of row r (0-based) of a (9, 4) boundary stencil array.
+__device__ __forceinline__ real_t stencil(const real_t *c, int k, int r) {
+  return load_ro(c + F2(k, r, n_stencil));
+}
+
 // Grid sizes: ceil(n/d) for the launch formulas of the Fortran call sites.
 __host__ __forceinline__ unsigned int ceil_div(int n, int d) {
   return (unsigned int)((n - 1) / d + 1);

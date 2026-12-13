@@ -25,7 +25,6 @@ module m_cuda_backend
   use m_cuda_poisson_fft, only: create_cuda_poisson_fft
   use m_cuda_sendrecv, only: sendrecv_fields, sendrecv_3fields
   use m_cuda_tdsops, only: cuda_tdsops_t
-  use m_cuda_kernels_dist, only: transeq_3fused_dist, transeq_3fused_subs
   use m_cuda_kernels_elementwise, only: x3d2_cuda_copy, x3d2_cuda_axpby, &
                                         x3d2_cuda_pwmul, &
                                         x3d2_cuda_buffer_copy, &
