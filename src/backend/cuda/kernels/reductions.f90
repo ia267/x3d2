@@ -21,10 +21,12 @@ module m_cuda_kernels_reductions
     end function x3d2_cuda_scalar_product
 
     integer(c_int) function x3d2_cuda_vector_norm_squared( &
-      s, a, b, c, f_n2, n, n_i, n_i_pad, n_j) &
+      partial, a, b, c, f_n2, n, n_i, n_i_pad, n_j) &
       bind(c, name='x3d2_cuda_vector_norm_squared')
+      !! partial is (ceil(n_j/SZ)*SZ, n_i): each line's sum, 0 past the
+      !! last line, for the caller to add in a fixed order.
       import :: c_int, dp
-      real(dp), device, intent(inout) :: s
+      real(dp), device, intent(out) :: partial(*)
       real(dp), device, intent(in) :: a(*), b(*), c(*)
       integer(c_int), value :: f_n2, n, n_i, n_i_pad, n_j
     end function x3d2_cuda_vector_norm_squared

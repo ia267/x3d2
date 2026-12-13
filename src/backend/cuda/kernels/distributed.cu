@@ -385,9 +385,9 @@ __global__ void pack_reduced_rows(real_t *__restrict__ rows,
   rows[l + nl] = d_e[l];
 }
 
-// rows (nl, 2, np) holds every rank's packed rows, rank p's as rows 2p and
-// 2p+1 of the system; the solve overwrites them. The factorisation is that
-// of reduced_lu_t (m_dist_reduced).
+// rows (nl, 2, np) holds the packed rows of the np slots of the system (the
+// window of ranks it solves, m_dist_reduced), slot p's as rows 2p and 2p+1;
+// the solve overwrites them. The factorisation is that of reduced_lu_t.
 __global__ void solve_reduced_lines(
     real_t *__restrict__ x_s, real_t *__restrict__ x_e,
     real_t *__restrict__ rows, const real_t *__restrict__ lo,
@@ -691,8 +691,8 @@ extern "C" int x3d2_cuda_pack_reduced_rows(real_t *rows, const real_t *d_s,
   X3D2_LAUNCH_RETURN();
 }
 
-// lo, den, cp and z have 2*np entries; me is this rank's 0-based position
-// along the direction.
+// lo, den, cp and z have 2*np entries; me is the 0-based slot of this
+// rank's rows.
 extern "C" int x3d2_cuda_solve_reduced_lines(real_t *x_s, real_t *x_e,
                                              real_t *rows, const real_t *lo,
                                              const real_t *den,

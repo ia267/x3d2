@@ -5,7 +5,9 @@
 // (b_i, b_j) is pencil line j = i + b_j*SZ < n_j of group b_i + b_j*n_i_pad.
 // Each thread folds its line and adds it to a single device scalar with an
 // atomic, so the order of the final sum, and its last bits, vary between
-// runs. field_plane_sums instead sums in a fixed order and is reproducible.
+// runs. vector_norm_squared instead writes each line's sum for the host to
+// add in a fixed order, and field_plane_sums sums in a fixed order: both
+// are reproducible.
 #include "common.cuh"
 
 using namespace x3d2;
@@ -26,19 +28,26 @@ __global__ void scalar_product(real_t *s, PencilIn<real_t> x,
   atomicAdd(s, line_sum);
 }
 
-__global__ void vector_norm_squared(real_t *s, PencilIn<real_t> a,
+// partial is (gridDim.y*SZ, n_i): the sum of line i + b_j*SZ of block
+// column b_i, 0 past the last line.
+__global__ void vector_norm_squared(real_t *partial, PencilIn<real_t> a,
                                     PencilIn<real_t> b_, PencilIn<real_t> c,
                                     int n, int n_i_pad, int n_j) {
   const int i = threadIdx.x;
   int b;
-  if (!pencil_line(n_i_pad, n_j, b)) return;
-
   real_t line_sum = 0;
-  for (int j = 0; j < n; ++j) {
-    const real_t u = a(i, j, b), v = b_(i, j, b), w = c(i, j, b);
-    line_sum = line_sum + u * u + v * v + w * w;
+  if (pencil_line(n_i_pad, n_j, b)) {
+    for (int j = 0; j < n; ++j) {
+      const real_t u = a(i, j, b), v = b_(i, j, b), w = c(i, j, b);
+#ifdef X3D2_NO_FMAD
+      // nvfortran's order without contraction, read from the PTX
+      line_sum = (w * w + v * v) + (line_sum + u * u);
+#else
+      line_sum = fma(w, w, fma(v, v, fma(u, u, line_sum)));
+#endif
+    }
   }
-  atomicAdd(s, line_sum);
+  partial[i + blockIdx.y * SZ + (size_t)blockIdx.x * gridDim.y * SZ] = line_sum;
 }
 
 __global__ void field_max_sum(real_t *max_f, real_t *sum_f, PencilIn<real_t> f,
@@ -144,12 +153,13 @@ extern "C" int x3d2_cuda_scalar_product(real_t *s, const real_t *x,
   X3D2_LAUNCH_RETURN();
 }
 
-extern "C" int x3d2_cuda_vector_norm_squared(real_t *s, const real_t *a,
+// partial is (ceil(n_j/SZ)*SZ, n_i); the caller adds its entries.
+extern "C" int x3d2_cuda_vector_norm_squared(real_t *partial, const real_t *a,
                                              const real_t *b, const real_t *c,
                                              int f_n2, int n, int n_i,
                                              int n_i_pad, int n_j) {
-  vector_norm_squared<<<line_grid(n_i, n_j), SZ>>>(s, {a, f_n2}, {b, f_n2},
-                                                   {c, f_n2}, n, n_i_pad, n_j);
+  vector_norm_squared<<<line_grid(n_i, n_j), SZ>>>(
+      partial, {a, f_n2}, {b, f_n2}, {c, f_n2}, n, n_i_pad, n_j);
   X3D2_LAUNCH_RETURN();
 }
 
