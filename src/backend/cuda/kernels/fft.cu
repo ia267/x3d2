@@ -41,10 +41,13 @@ struct Fft {
   cplx *c = nullptr;
 };
 
-void destroy_plans(Fft *f) {
-  if (f->fw_made) cufftDestroy(f->fw);
-  if (f->bw_made) cufftDestroy(f->bw);
+// Destroys both plans and returns the first failure
+cufftResult destroy_plans(Fft *f) {
+  cufftResult r = CUFFT_SUCCESS, r_bw = CUFFT_SUCCESS;
+  if (f->fw_made) r = cufftDestroy(f->fw);
+  if (f->bw_made) r_bw = cufftDestroy(f->bw);
   f->fw_made = f->bw_made = false;
+  return r != CUFFT_SUCCESS ? r : r_bw;
 }
 
 // Makes one plan of the given type, on cuFFTMp when f->mp. A cuFFTMp
@@ -194,7 +197,8 @@ extern "C" int x3d2_fft_backward(void *h) {
 #endif
 }
 
-// Frees the buffers, then the plans, and the handle.
+// Frees the buffers, then the plans, and the handle. Returns the first
+// failure, after attempting every step.
 extern "C" int x3d2_fft_destroy(void *h) {
   Fft *f = static_cast<Fft *>(h);
   if (!f) return CUFFT_SUCCESS;
@@ -202,7 +206,7 @@ extern "C" int x3d2_fft_destroy(void *h) {
   if (f->desc) r = cufftXtFree(f->desc);
   cudaFree(f->r);
   cudaFree(f->c);
-  destroy_plans(f);
+  const cufftResult r_plans = destroy_plans(f);
   delete f;
-  return (int)r;
+  return (int)(r != CUFFT_SUCCESS ? r : r_plans);
 }
