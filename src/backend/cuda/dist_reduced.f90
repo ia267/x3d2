@@ -15,7 +15,8 @@ module m_cuda_dist_reduced
   use m_mesh_content, only: par_t
   use m_dist_reduced, only: direction_comm
   use m_cuda_errors, only: check_cuda
-  use m_cuda_kernels_dist, only: pack_reduced_rows, solve_reduced_lines
+  use m_cuda_kernels_dist, only: x3d2_cuda_pack_reduced_rows, &
+                                 x3d2_cuda_solve_reduced_lines
   use m_cuda_tdsops, only: cuda_tdsops_t
 
   implicit none
@@ -70,7 +71,8 @@ contains
 
     comm = direction_comm(par, dir)
 
-    call pack_reduced_rows<<<blocks, threads>>>(send_rows, d_s, d_e, nl) !&
+    call check_cuda(x3d2_cuda_pack_reduced_rows(send_rows, d_s, d_e, nl), &
+                    'x3d2_cuda_pack_reduced_rows')
 
     ! The packing must be complete before MPI reads device memory
     ierr = cudaStreamSynchronize(0)
@@ -82,13 +84,12 @@ contains
     call check_mpi(ierr, 'MPI_Allgather in solve_reduced_exact_cuda')
 #endif
 
-    call solve_reduced_lines<<<blocks, threads>>>( & !&
-      x_s, x_e, all_rows, &
-      tdsops%reduced_lo_dev, tdsops%reduced_den_dev, &
-      tdsops%reduced_cp_dev, tdsops%reduced_z_dev, &
-      tdsops%reduced%corner_g, tdsops%reduced%zfac, np, &
-      tdsops%reduced%me, nl &
-      )
+    call check_cuda(x3d2_cuda_solve_reduced_lines( &
+                    x_s, x_e, all_rows, tdsops%reduced_lo_dev, &
+                    tdsops%reduced_den_dev, tdsops%reduced_cp_dev, &
+                    tdsops%reduced_z_dev, tdsops%reduced%corner_g, &
+                    tdsops%reduced%zfac, np, tdsops%reduced%me, nl), &
+                    'x3d2_cuda_solve_reduced_lines')
 
   end subroutine solve_reduced_exact_cuda
 

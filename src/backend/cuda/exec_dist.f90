@@ -5,8 +5,10 @@ module m_cuda_exec_dist
   use m_cuda_common, only: SZ
   use m_cuda_dist_reduced, only: solve_reduced_exact_cuda
   use m_mesh_content, only: par_t
-  use m_cuda_kernels_dist, only: der_univ_dist, der_univ_subs, &
-                                 der_univ_subs_exact, &
+  use m_cuda_errors, only: check_cuda
+  use m_cuda_kernels_dist, only: x3d2_cuda_der_univ_dist, &
+                                 x3d2_cuda_der_univ_subs, &
+                                 x3d2_cuda_der_univ_subs_exact, &
                                  der_penta_full, der_penta_periodic, &
                                  transeq_3fused_dist, transeq_3fused_subs
   use m_cuda_sendrecv, only: sendrecv_fields, sendrecv_3fields
@@ -45,32 +47,35 @@ contains
 
     n_data = SZ*blocks%x
 
-    call der_univ_dist<<<blocks, threads>>>( & !&
-      du, du_send_s, du_send_e, u, u_recv_s, u_recv_e, &
-      tdsops%n_tds, tdsops%n_rhs, &
-      tdsops%coeffs_s_dev, tdsops%coeffs_e_dev, tdsops%coeffs_dev, &
-      tdsops%dist_fw_dev, tdsops%dist_bw_dev, tdsops%dist_af_dev &
-      )
+    call check_cuda(x3d2_cuda_der_univ_dist( &
+                    du, size(du, 2), du_send_s, du_send_e, u, size(u, 2), &
+                    u_recv_s, u_recv_e, tdsops%n_tds, tdsops%n_rhs, &
+                    tdsops%coeffs_s_dev, tdsops%coeffs_e_dev, &
+                    tdsops%coeffs_dev, tdsops%dist_fw_dev, &
+                    tdsops%dist_bw_dev, tdsops%dist_af_dev, blocks%x), &
+                    'x3d2_cuda_der_univ_dist')
 
     if (tdsops%dist_exact .and. par%nproc_dir(dir) > 1) then
       call solve_reduced_exact_cuda(du_recv_s, du_recv_e, du_send_s, &
                                     du_send_e, tdsops, par, dir, blocks, &
                                     threads)
 
-      call der_univ_subs_exact<<<blocks, threads>>>( & !&
-        du, du_recv_s, du_recv_e, tdsops%n_tds, &
-        tdsops%dist_sa_dev, tdsops%dist_sc_dev, tdsops%stretch_dev &
-        )
+      call check_cuda(x3d2_cuda_der_univ_subs_exact( &
+                      du, size(du, 2), du_recv_s, du_recv_e, tdsops%n_tds, &
+                      tdsops%dist_sa_dev, tdsops%dist_sc_dev, &
+                      tdsops%stretch_dev, blocks%x), &
+                      'x3d2_cuda_der_univ_subs_exact')
     else
       ! halo exchange for 2x2 systems
       call sendrecv_fields(du_recv_s, du_recv_e, du_send_s, du_send_e, &
                            n_data, par%nproc_dir(dir), par%pprev(dir), &
                            par%pnext(dir))
 
-      call der_univ_subs<<<blocks, threads>>>( & !&
-        du, du_recv_s, du_recv_e, tdsops%n_tds, &
-        tdsops%dist_sa_dev, tdsops%dist_sc_dev, tdsops%stretch_dev &
-        )
+      call check_cuda(x3d2_cuda_der_univ_subs( &
+                      du, size(du, 2), du_recv_s, du_recv_e, tdsops%n_tds, &
+                      tdsops%dist_sa_dev, tdsops%dist_sc_dev, &
+                      tdsops%stretch_dev, blocks%x), &
+                      'x3d2_cuda_der_univ_subs')
     end if
 
   end subroutine exec_dist_tds_compact
