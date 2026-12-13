@@ -71,32 +71,44 @@ contains
     class(field_t), intent(in) :: u
     class(tdsops_t), intent(in) :: tdsops
 
-    real(dp), device, pointer, dimension(:, :, :) :: du_dev, u_dev
-    type(cuda_tdsops_t), pointer :: tdsops_dev
-    type(dim3) :: blocks, threads
+    real(dp), device, pointer, contiguous, dimension(:, :, :) :: du_d, u_d
+    integer :: n_groups
 
     if (u%dir /= du%dir) then
       call abort_run('DIR mismatch between fields in thom_solve.')
     end if
 
-    blocks = dim3(self%allocator%get_n_groups(u%dir), 1, 1)
-    threads = dim3(SZ, 1, 1)
+    n_groups = self%allocator%get_n_groups(u%dir)
 
     if (u%data_loc /= NULL_LOC) then
       call du%set_data_loc(move_data_loc(u%data_loc, u%dir, tdsops%move))
     end if
 
-    call resolve_field_t(du_dev, du)
-    call resolve_field_t(u_dev, u)
+    call resolve_field_t(du_d, du)
+    call resolve_field_t(u_d, u)
 
     select type (tdsops)
     type is (cuda_tdsops_t)
-      tdsops_dev => tdsops
+      if (tdsops%periodic) then
+        call check_cuda(x3d2_cuda_der_univ_thom_per( &
+                        du_d, size(du_d, 2), u_d, size(u_d, 2), &
+                        tdsops%n_tds, tdsops%coeffs_dev, tdsops%alpha, &
+                        tdsops%thom_f_dev, tdsops%thom_s_dev, &
+                        tdsops%thom_w_dev, tdsops%thom_p_dev, &
+                        tdsops%stretch_dev, n_groups), &
+                        'x3d2_cuda_der_univ_thom_per')
+      else
+        call check_cuda(x3d2_cuda_der_univ_thom( &
+                        du_d, size(du_d, 2), u_d, size(u_d, 2), &
+                        tdsops%n_tds, tdsops%n_rhs, tdsops%coeffs_s_dev, &
+                        tdsops%coeffs_e_dev, tdsops%coeffs_dev, &
+                        tdsops%thom_f_dev, tdsops%thom_s_dev, &
+                        tdsops%thom_w_dev, tdsops%stretch_dev, n_groups), &
+                        'x3d2_cuda_der_univ_thom')
+      end if
     class default
       call abort_run('Expected cuda_tdsops_t in thom_solve_cuda.')
     end select
-
-    call exec_thom_tds_compact(du_dev, u_dev, tdsops_dev, blocks, threads)
 
   end subroutine thom_solve_cuda
 

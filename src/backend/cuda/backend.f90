@@ -22,7 +22,6 @@ module m_cuda_backend
   use m_cuda_allocator, only: cuda_allocator_t, cuda_field_t
   use m_cuda_common, only: SZ, x3d2_cuda_sz, x3d2_cuda_real_bytes
   use m_cuda_exec_dist, only: exec_dist_transeq_3fused, exec_dist_tds_compact
-  use m_cuda_exec_thom, only: exec_thom_tds_compact
   use m_cuda_poisson_fft, only: create_cuda_poisson_fft
   use m_cuda_sendrecv, only: sendrecv_fields, sendrecv_3fields
   use m_cuda_tdsops, only: cuda_tdsops_t
@@ -47,6 +46,8 @@ module m_cuda_backend
                                      x3d2_cuda_field_add_x_face_from_field, &
                                      x3d2_cuda_field_get_x_band, &
                                      x3d2_cuda_field_blend_x_band
+  use m_cuda_kernels_thom, only: x3d2_cuda_der_univ_thom, &
+                                 x3d2_cuda_der_univ_thom_per
   use m_cuda_kernels_derived, only: x3d2_cuda_vorticity_from_gradients, &
                                     x3d2_cuda_qcriterion_from_gradients, &
                                     x3d2_cuda_smagorinsky_from_gradients, &
