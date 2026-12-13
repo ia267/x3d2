@@ -69,7 +69,6 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
     backend/cuda/dist_reduced.f90
     backend/cuda/errors.f90
     backend/cuda/exec_dist.f90
-    backend/cuda/exec_thom.f90
     backend/cuda/kernels/common.cu
     backend/cuda/kernels/boundary.cu
     backend/cuda/kernels/boundary.f90
@@ -86,6 +85,7 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
     backend/cuda/kernels/sources.f90
     backend/cuda/kernels/spectral.cu
     backend/cuda/kernels/spectral.f90
+    backend/cuda/kernels/thomas.cu
     backend/cuda/kernels/thomas.f90
     backend/cuda/poisson_fft.f90
     backend/cuda/sendrecv.f90
