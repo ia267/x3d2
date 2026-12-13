@@ -61,9 +61,10 @@ contains
     class(field_t), intent(in) :: a, b, c
 
     real(dp), device, pointer, contiguous, dimension(:, :, :) :: a_d, b_d, c_d
-    real(dp), device, allocatable :: norm_squared_d
+    real(dp), device, allocatable, dimension(:, :) :: partial_d
+    real(dp), allocatable, dimension(:, :) :: partial
     real(dp) :: local_sum
-    integer :: dims(3), dims_padded(3), ierr
+    integer :: dims(3), dims_padded(3), ierr, i, j
 
     if (a%data_loc == NULL_LOC .or. b%data_loc == NULL_LOC .or. &
         c%data_loc == NULL_LOC) then
@@ -80,17 +81,26 @@ contains
     call resolve_field_t(b_d, b)
     call resolve_field_t(c_d, c)
 
-    allocate (norm_squared_d)
-    norm_squared_d = 0._dp
     dims = self%mesh%get_dims(a%data_loc)
     dims_padded = self%allocator%get_padded_dims(DIR_C)
 
+    allocate (partial_d(((dims(2) - 1)/SZ + 1)*SZ, dims(3)))
     call check_cuda(x3d2_cuda_vector_norm_squared( &
-                    norm_squared_d, a_d, b_d, c_d, size(a_d, 2), dims(1), &
+                    partial_d, a_d, b_d, c_d, size(a_d, 2), dims(1), &
                     dims(3), dims_padded(3), dims(2)), &
                     'vector_norm_squared_cuda: kernel launch')
 
-    local_sum = norm_squared_d
+    ! Sum the per-line partial sums in a fixed order so the result is
+    ! identical from run to run.
+    allocate (partial, source=partial_d)
+    local_sum = 0._dp
+    do j = 1, size(partial, dim=2)
+      do i = 1, size(partial, dim=1)
+        local_sum = local_sum + partial(i, j)
+      end do
+    end do
+    deallocate (partial_d, partial)
+
     call MPI_Allreduce(local_sum, norm_squared, 1, MPI_X3D2_DP, MPI_SUM, &
                        MPI_COMM_WORLD, ierr)
 

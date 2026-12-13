@@ -7,8 +7,9 @@ module m_cuda_ab_reductions
   !! kernel that reads a padded lane or group shows up in the result.
   !!
   !! Sums use atomics, so their order and last bits vary; they are compared
-  !! with a relative tolerance. Maxima and field_plane_sums are
-  !! order-independent and compared bit for bit.
+  !! with a relative tolerance. Maxima, the per-line partial sums of
+  !! vector_norm_squared and field_plane_sums are order-independent and
+  !! compared bit for bit.
   use cudafor
   use ieee_arithmetic, only: ieee_value, ieee_quiet_nan
 
@@ -48,7 +49,8 @@ contains
     real(dp), allocatable :: f(:, :, :), g(:, :, :), h(:, :, :), w(:), wz(:)
     real(dp), device, allocatable :: f_d(:, :, :), g_d(:, :, :), &
                                      h_d(:, :, :), w_d(:), wz_d(:), &
-                                     ref_d(:), new_d(:), part_d(:, :)
+                                     ref_d(:), new_d(:), part_d(:, :), &
+                                     ref_p(:, :), new_p(:, :)
     real(dp) :: tol
 
     tol = 1.e4_dp*epsilon(1._dp)
@@ -65,6 +67,8 @@ contains
     allocate (h_d, source=h)
     allocate (w_d, source=w); allocate (wz_d, source=wz)
     allocate (ref_d(n_j), new_d(n_j), part_d(n_j, n_i_pad))
+    allocate (ref_p(((n_j - 1)/SZ + 1)*SZ, n_i), &
+              new_p(((n_j - 1)/SZ + 1)*SZ, n_i))
 
     ref_d = 0._dp; new_d = 0._dp
     call legacy_scalar_product<<<grid(), SZ>>>(ref_d(1), f_d, g_d, & !&
@@ -74,14 +78,16 @@ contains
                     'x3d2_cuda_scalar_product')
     call compare('reductions: scalar_product', ref_d, new_d, 1, tol)
 
-    ref_d = 0._dp; new_d = 0._dp
+    ! One partial sum per line slot, 0 past the last line: no atomics
+    ref_p = junk; new_p = junk
     call legacy_vector_norm_squared<<<grid(), SZ>>>( & !&
-      ref_d(1), f_d, g_d, h_d, n, n_i_pad, n_j)
-    call check_cuda(x3d2_cuda_vector_norm_squared(new_d(1), f_d, g_d, h_d, &
+      ref_p, f_d, g_d, h_d, n, n_i_pad, n_j)
+    call check_cuda(x3d2_cuda_vector_norm_squared(new_p, f_d, g_d, h_d, &
                                                   f_n2, n, n_i, n_i_pad, &
                                                   n_j), &
                     'x3d2_cuda_vector_norm_squared')
-    call compare('reductions: vector_norm_squared', ref_d, new_d, 1, tol)
+    call compare('reductions: vector_norm_squared', ref_p, new_p, &
+                 size(ref_p))
 
     ref_d = 0._dp; new_d = 0._dp
     call legacy_volume_integral<<<grid(), SZ>>>(ref_d(1), f_d, & !&
