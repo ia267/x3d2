@@ -2,10 +2,7 @@ module m_cuda_memcheck_device
   !! The CUDA device of x3d2-memcheck: the FFT plan probe and the memory
   !! readings.
   use cudafor, only: cudaGetDeviceCount, cudaSetDevice, cudaMemGetInfo, &
-                     cuda_count_kind, int_ptr_kind
-  use cufft, only: cufftDestroy
-  use cufftXt, only: cufftXtMalloc, cufftXtFree, CUFFT_XT_FORMAT_INPLACE, &
-                     cudaLibXtDesc
+                     cuda_count_kind
   use m_common, only: dp, i8
   use m_logger, only: abort_run
   use iso_c_binding, only: c_int, c_long_long, c_ptr, c_char
@@ -14,7 +11,8 @@ module m_cuda_memcheck_device
   use m_cuda_common, only: SZ
   use m_mesh, only: FFT_BC_000, FFT_BC_100, FFT_BC_110
   use m_base_case, only: base_case_t
-  use m_cuda_poisson_fft, only: cuda_poisson_fft_t, create_fft_plan_pair, &
+  use m_cuda_fft, only: x3d2_fft_alloc, x3d2_fft_destroy
+  use m_cuda_poisson_fft, only: cuda_poisson_fft_t, create_fft, &
                                 cuda_fft_plan_setup
   implicit none
 
@@ -497,11 +495,10 @@ contains
     integer, intent(out) :: stat
     logical, optional, intent(in) :: query_only
 
-    integer :: plan_fw, plan_bw, fft_n(3), fft_n_loc(2), bc_code
-    integer :: fw_plan_type, bw_plan_type, ierr
-    integer(int_ptr_kind()) :: worksize_fw, worksize_bw
+    integer :: fft_n(3), fft_n_loc(2), bc_code, ierr
+    integer(c_long_long) :: work(2)
     integer(kind=cuda_count_kind) :: free_before, free_after, total_b
-    type(cudaLibXtDesc), pointer :: xtdesc
+    type(c_ptr) :: fft
     logical :: no_auto_alloc
 
     ! The plan dimensions and types are the solver's, one rank.
@@ -512,8 +509,7 @@ contains
     else
       bc_code = FFT_BC_000
     end if
-    call cuda_fft_plan_setup(bc_code, cdims, cdims, fft_n, fft_n_loc, &
-                             fw_plan_type, bw_plan_type)
+    call cuda_fft_plan_setup(bc_code, cdims, cdims, fft_n, fft_n_loc)
 
     used_cufftmp = try_cufftmp .and. (.not. bc_is_110)
     stat = 0
@@ -523,41 +519,37 @@ contains
     ierr = cudaMemGetInfo(free_before, total_b)
     call check_status(ierr, 'cudaMemGetInfo (before plans)')
     call foreign_note()
-    call create_fft_plan_pair(plan_fw, plan_bw, used_cufftmp, fft_n, &
-                              fw_plan_type, bw_plan_type, ' memcheck probe', &
-                              worksize_fw, worksize_bw, stat, no_auto_alloc)
+    call create_fft(fft, used_cufftmp, fft_n, ' (memcheck probe)', work, &
+                    stat, no_auto_alloc)
     if (stat /= 0) return
     ierr = cudaMemGetInfo(free_after, total_b)
     call check_status(ierr, 'cudaMemGetInfo (after plans)')
     call foreign_note()
-    worksize_bytes = int(worksize_fw, i8) + int(worksize_bw, i8)
+    worksize_bytes = int(work(1), i8) + int(work(2), i8)
     heap_bytes = int(free_before, i8) - int(free_after, i8)
 
     if (used_cufftmp .and. (.not. no_auto_alloc)) then
       ierr = cudaMemGetInfo(free_before, total_b)
       call check_status(ierr, 'cudaMemGetInfo (before xtdesc)')
       call foreign_note()
-      ierr = cufftXtMalloc(plan_fw, xtdesc, CUFFT_XT_FORMAT_INPLACE)
+      ! The descriptor buffer only: the sizes are ignored on cuFFTMp
+      ierr = x3d2_fft_alloc(fft, 0_c_long_long, 0_c_long_long)
       call check_status(ierr, 'cufftXtMalloc', stat)
       if (stat /= 0) then
-        ierr = cufftDestroy(plan_fw)
-        ierr = cufftDestroy(plan_bw)
+        ierr = x3d2_fft_destroy(fft)
         return
       end if
       ierr = cudaMemGetInfo(free_after, total_b)
       call check_status(ierr, 'cudaMemGetInfo (after xtdesc)')
       call foreign_note()
       xtdesc_bytes = int(free_before, i8) - int(free_after, i8)
-      ierr = cufftXtFree(xtdesc)
-      call check_status(ierr, 'cufftXtFree')
     else
       xtdesc_bytes = 0_i8
     end if
 
-    ierr = cufftDestroy(plan_fw)
-    call check_status(ierr, 'cufftDestroy (fwd)')
-    ierr = cufftDestroy(plan_bw)
-    call check_status(ierr, 'cufftDestroy (bwd)')
+    ! Frees the xtdesc buffer, then the plans
+    ierr = x3d2_fft_destroy(fft)
+    call check_status(ierr, 'FFT destroy')
   end subroutine fft_workspace_bytes_query
 
 end module m_cuda_memcheck_device

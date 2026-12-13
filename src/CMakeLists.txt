@@ -76,6 +76,8 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
     backend/cuda/kernels/derived.f90
     backend/cuda/kernels/elementwise.cu
     backend/cuda/kernels/elementwise.f90
+    backend/cuda/kernels/fft.cu
+    backend/cuda/kernels/fft.f90
     backend/cuda/kernels/distributed.cu
     backend/cuda/kernels/distributed.f90
     backend/cuda/kernels/reorder.cu
@@ -252,15 +254,40 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
   set(CMAKE_Fortran_FLAGS_RELEASE "-O3 -fast")
   # The cuFFT/cuFFTMp code now lives in x3d2_poisson: link options move there.
   target_link_options(x3d2_poisson INTERFACE "-cuda" "${NVHPC_GPU_FLAG}")
-  # cuFFTMp distributes a transform over MPI ranks and its nvfortran wrapper
-  # calls MPI_Comm_f2c, so it cannot link into a build without MPI.  A serial
-  # build is one rank and links plain cuFFT instead: see create_fft_plan in
-  # backend/cuda/poisson_fft.f90 for the matching runtime path.
+  # cuFFTMp distributes a transform over MPI ranks and needs MPI, so it
+  # cannot link into a build without MPI.  A serial build is one rank and
+  # links plain cuFFT instead: fft.cu plans plain cuFFT when MPI is not
+  # defined.
   if(WITH_MPI)
-    target_link_options(x3d2_poisson INTERFACE "-cudalib=cufftmp")
+    set(_x3d2_cudalib "-cudalib=cufftmp")
   else()
-    target_link_options(x3d2_poisson INTERFACE "-cudalib=cufft")
+    set(_x3d2_cudalib "-cudalib=cufft")
   endif()
+  target_link_options(x3d2_poisson INTERFACE "${_x3d2_cudalib}")
+  # fft.cu includes the cuFFT (and cuFFTMp) headers of the library nvfortran
+  # links. They are in the NVHPC math_libs of its CUDA version, not in the
+  # toolkit, and the directory differs between releases, so ask the
+  # compiler for its library path and take the include directory beside it.
+  # cuFFTMp ships its own cufft.h and cufftXt.h, in include/cufftmp on newer
+  # releases, which must come first.
+  # The object name only makes the driver print a link line; it need not
+  # exist.
+  execute_process(COMMAND "${CMAKE_Fortran_COMPILER}" -dryrun -cuda
+                          ${NVHPC_GPU_FLAG} ${_x3d2_cudalib} x3d2_dryrun.o
+                  OUTPUT_VARIABLE _x3d2_dryrun ERROR_VARIABLE _x3d2_dryrun)
+  string(REGEX MATCH "-L([^ \n]*/math_libs/[^ \n/]+)/lib64" _m
+         "${_x3d2_dryrun}")
+  if(NOT _m)
+    message(FATAL_ERROR "Could not find the NVHPC math_libs directory from "
+                        "${CMAKE_Fortran_COMPILER} -dryrun ${_x3d2_cudalib}")
+  endif()
+  set(_x3d2_fft_inc "${CMAKE_MATCH_1}/include")
+  if(WITH_MPI AND EXISTS "${_x3d2_fft_inc}/cufftmp/cufftMp.h")
+    set(_x3d2_fft_inc "${_x3d2_fft_inc}/cufftmp" "${_x3d2_fft_inc}")
+  endif()
+  message(STATUS "cuFFT headers: ${_x3d2_fft_inc}")
+  set_source_files_properties(backend/cuda/kernels/fft.cu PROPERTIES
+    INCLUDE_DIRECTORIES "${_x3d2_fft_inc};${MPI_CXX_INCLUDE_DIRS}")
   # Selects the CUDA backend in backend/setup.f90
   target_compile_options(x3d2_backends PRIVATE "-DCUDA")
 

@@ -1,9 +1,7 @@
 module m_cuda_poisson_fft
-  use iso_c_binding, only: c_loc, c_ptr, c_f_pointer, c_int, c_float, &
-                           c_double_complex, c_float_complex
+  use iso_c_binding, only: c_loc, c_ptr, c_null_ptr, c_f_pointer, c_int, &
+                           c_long_long
   use cudafor
-  use cufftXt
-  use cufft
   use m_mpi, only: MPI_COMM_WORLD, MPI_COMPLEX, MPI_DOUBLE_COMPLEX, &
                    MPI_STATUS_IGNORE, MPI_Sendrecv, &
                    MPI_Alltoall
@@ -41,6 +39,8 @@ module m_cuda_poisson_fft
     x3d2_cuda_process_spectral_110_z_bw
   use m_logger, only: log_info, log_warn, abort_run, check_mpi, str
   use m_cuda_errors, only: check_cuda, check_cufft
+  use m_cuda_fft, only: x3d2_fft_create, x3d2_fft_alloc, x3d2_fft_real, &
+                        x3d2_fft_spectral, x3d2_fft_forward, x3d2_fft_backward
 
   implicit none
 
@@ -55,27 +55,29 @@ module m_cuda_poisson_fft
     real(dp), device, allocatable, dimension(:) :: ax_dev, bx_dev, &
                                                    ay_dev, by_dev, &
                                                    az_dev, bz_dev
-    !> Forward and backward FFT transform plans
-    integer :: plan3D_fw, plan3D_bw
+    !> The forward and backward transforms and their buffers (fft.cu)
+    type(c_ptr) :: fft = c_null_ptr
 
     !> Flag to indicate whether cuFFTMp is used
     logical :: use_cufftmp = .true.
 
-    !> cuFFTMp object manages decomposition and data storage
-    type(cudaLibXtDesc), pointer :: xtdesc
-
-    !> Standard cuFFT storage
-    complex(dp), device, allocatable, dimension(:, :, :) :: c_dev
-    !> cuFFT real workspace (input/output of R2C/C2R)
-    real(dp), device, allocatable, dimension(:, :, :) :: r_dev
+    !> The real input and output of the transform, and its complex spectrum
+    !> (nx_spec, ny_spec, nz_spec). On cuFFTMp both view the descriptor
+    !> buffer, which the transform works in in place, and the real view is
+    !> the padded local slab (2*(n1/2 + 1), n2, n3). On plain cuFFT they are
+    !> two buffers, the real one unpadded. create_plans sets them.
+    real(dp), device, pointer, contiguous, &
+      dimension(:, :, :) :: r_view => null()
+    complex(dp), device, pointer, contiguous, &
+      dimension(:, :, :) :: c_view => null()
     !> dim2 mirror of the local spectral slab, used by the 010, 100 and 110
     !> cases to reach the paired split partner that lives on another rank.
     !> Only init_dim2_mirror allocates it. The stretched 010 case on multiple
     !> ranks does not allocate it. init_cuda decides the cuFFTMp requirement
     !> from the case and the rank count, not from the allocation status.
     complex(dp), device, allocatable, dimension(:, :, :) :: c_mirror_dev
-    !> Staging copy of the local slab, sent in place of c_dev itself.
-    !> In the cuFFTMp path c_dev is a c_f_pointer onto descriptor%data(1),
+    !> Staging copy of the local slab, sent in place of c_view itself.
+    !> In the cuFFTMp path c_view points into the descriptor buffer,
     !> which is cufftXtMalloc memory and therefore lives in the NVSHMEM
     !> symmetric heap. UCX does not reliably classify such a pointer as
     !> device memory: when it falls back to the host CMA transport it calls
@@ -159,8 +161,6 @@ module m_cuda_poisson_fft
     !! where z is whole, so the r2c transform stands in for a cosine
     !! transform; waves_set and the half-angle az, bz of a non-periodic z do
     !! the rest.
-    !> Transposed real workspace (nz, nx, ny), single rank only
-    real(dp), device, allocatable, dimension(:, :, :) :: r_dev_110
     !> Fold z on the way into the transform buffer, and unfold on the way
     !> out (111)
     logical :: fold_z = .false.
@@ -176,34 +176,15 @@ module m_cuda_poisson_fft
     procedure :: redistribute_110_to_zslab
   end type cuda_poisson_11x_t
 
-  ! Explicit C interfaces for cuFFT functions that nvfortran has trouble with
-  interface
-    integer(c_int) function cufftExecR2C_C(plan, idata, odata) &
-      bind(C, name='cufftExecR2C')
-      use iso_c_binding
-      integer(c_int), value :: plan
-      type(c_ptr), value :: idata
-      type(c_ptr), value :: odata
-    end function cufftExecR2C_C
-
-    integer(c_int) function cufftExecC2R_C(plan, idata, odata) &
-      bind(C, name='cufftExecC2R')
-      use iso_c_binding
-      integer(c_int), value :: plan
-      type(c_ptr), value :: idata
-      type(c_ptr), value :: odata
-    end function cufftExecC2R_C
-  end interface
-
-  private :: sync_or_abort, yslab_view_110, redistribution_alltoall, &
+  private :: sync_or_abort, redistribution_alltoall, alloc_views, &
              redistribute_010_to_zslab, redistribute_010_to_yslab, &
              init_cuda, postprocess_dim2_mirror
 
-  !> create_fft_plan is deliberately public: the static memory estimator
+  !> create_fft is deliberately public: the static memory estimator
   !> (m_cuda_memcheck_device, src/backend/cuda/memcheck_device.f90)
-  !> calls it standalone (plan only, no mesh/case/fields) to capture the
-  !> real cuFFT/cuFFTMp workspace size via its worksize out-argument,
-  !> instead of duplicating cufftMakePlan3D's call sequence a second time.
+  !> calls it standalone (plans only, no mesh/case/fields) to capture the
+  !> real cuFFT/cuFFTMp workspace size, instead of duplicating the plan
+  !> creation a second time.
 
 contains
 
@@ -221,151 +202,59 @@ contains
 
   end subroutine sync_or_abort
 
-  subroutine create_fft_plan(plan, use_cufftmp, nx, ny, nz, &
-                             plan_type, plan_name, worksize_out, &
-                             stat, auto_alloc_off)
-    !! Helper subroutine to create FFT plan with automatic cuFFTMp fallback
+  subroutine create_fft(fft, use_cufftmp, fft_n, label, work, stat, &
+                        no_auto_alloc)
+    !! Creates the forward and the backward FFT plan on the global plan
+    !! dimensions fft_n, on cuFFTMp when use_cufftmp, falling back to plain
+    !! cuFFT for both if cuFFTMp fails for either; use_cufftmp is then
+    !! false. A failure of plain cuFFT stops the run, or with stat present
+    !! returns its cuFFT code there, leaving nothing allocated. work gets
+    !! the workspace sizes of the two plans in bytes. With no_auto_alloc
+    !! true a cuFFTMp plan does not allocate its workspace. Shared by the
+    !! solver init and the x3d2-memcheck probe; label is appended to the
+    !! plan names in the messages.
     implicit none
 
-    integer, intent(inout) :: plan
+    type(c_ptr), intent(out) :: fft
     logical, intent(inout) :: use_cufftmp
-    integer, intent(in) :: nx, ny, nz, plan_type
-    character(*), intent(in) :: plan_name
-    !> Set to cufftMakePlan3D's reported workspace size (bytes) when
-    !> present. Optional and unused by every real solver call site (init,
-    !> below); added only so the static memory estimator can read the exact
-    !> FFT workspace size without a second, duplicate cufftMakePlan3D call.
-    integer(int_ptr_kind()), optional, intent(out) :: worksize_out
-    !> When present, a failed plain cuFFT plan creation returns its cuFFT
-    !> error code here instead of stopping. Used only by the static memory
-    !> estimator; the solver call sites leave it out and keep the stop.
-    integer, optional, intent(out) :: stat
-    !> When present and true, a cuFFTMp plan is made with auto-allocation off.
-    !> The plan then reports its workspace size in worksize_out and does not
-    !> allocate the workspace. Used only by the static memory estimator.
-    logical, optional, intent(in) :: auto_alloc_off
-
-    integer :: ierr
-    integer(int_ptr_kind()) :: worksize
-    logical :: cufftmp_failed
-
-    cufftmp_failed = .false.
-    if (present(stat)) stat = 0
-    ierr = cufftCreate(plan)
-
-#ifndef MPI
-    ! cuFFTMp distributes a transform over MPI ranks, so a build without MPI
-    ! links plain cuFFT instead (see src/CMakeLists.txt) and has no cuFFTMp
-    ! entry points to call.  A serial build is one rank, which plain cuFFT
-    ! handles on its own.
-    use_cufftmp = .false.
-#endif
-
-#ifdef MPI
-    if (use_cufftmp) then
-      ! Try to attach MPI communicator for cuFFTMp
-      ierr = cufftMpAttachComm(plan, CUFFT_COMM_MPI, MPI_COMM_WORLD)
-      if (ierr /= 0) then
-        call log_warn('cuFFTMp: MPI attach failed (error '//str(ierr)//')')
-        cufftmp_failed = .true.
-      else
-        if (present(auto_alloc_off)) then
-          if (auto_alloc_off) ierr = cufftSetAutoAllocation(plan, 0)
-        end if
-        ! MPI attach succeeded, create the plan
-        if (ierr == 0) &
-          ierr = cufftMakePlan3D(plan, nz, ny, nx, plan_type, worksize)
-        if (ierr /= 0) then
-          call log_warn('cuFFTMp: Plan creation failed (error ' &
-                        //str(ierr)//')')
-          cufftmp_failed = .true.
-        end if
-      end if
-
-      ! if cuFFTMp failed at any stage, fall back to cuFFT
-      if (cufftmp_failed) then
-        call log_warn('Falling back to cuFFT')
-        use_cufftmp = .false.
-        ierr = cufftDestroy(plan)
-        ierr = cufftCreate(plan)
-      end if
-    end if
-#endif
-
-    ! create plan with cuFFT
-    if (.not. use_cufftmp) then
-      ierr = cufftMakePlan3D(plan, nz, ny, nx, plan_type, worksize)
-      if (present(stat) .and. ierr /= 0) then
-        stat = ierr
-        ierr = cufftDestroy(plan)
-        return
-      end if
-      call check_cufft(ierr, trim(plan_name)//' 3D FFT plan generation')
-    end if
-
-    if (present(worksize_out)) worksize_out = worksize
-
-  end subroutine create_fft_plan
-
-  subroutine create_fft_plan_pair(plan_fw, plan_bw, use_cufftmp, fft_n, &
-                                  fw_type, bw_type, label, worksize_fw, &
-                                  worksize_bw, stat, no_auto_alloc)
-    !! Creates the forward and the backward FFT plan the way the solver does.
-    !! A backward plan that forces the fallback to plain cuFFT makes the
-    !! forward plan, built on cuFFTMp, get rebuilt on plain cuFFT, so both
-    !! plans end on the same library. Shared by the solver init and the
-    !! x3d2-memcheck probe. The optional arguments are the ones of
-    !! create_fft_plan. label is appended to the plan names in the messages.
-    !! When stat is present and not zero, the plans made so far are destroyed
-    !! and the other plan is left undefined.
-    implicit none
-
-    integer, intent(inout) :: plan_fw, plan_bw
-    logical, intent(inout) :: use_cufftmp
-    integer, intent(in) :: fft_n(3), fw_type, bw_type
+    integer, intent(in) :: fft_n(3)
     character(*), intent(in) :: label
-    integer(int_ptr_kind()), optional, intent(out) :: worksize_fw, worksize_bw
+    integer(c_long_long), optional, intent(out) :: work(2)
     integer, optional, intent(out) :: stat
     logical, optional, intent(in) :: no_auto_alloc
 
-    integer :: ierr
-    logical :: fw_was_cufftmp
+    integer(c_long_long) :: w(2)
+    integer(c_int) :: used_mp, mp_err, mp_stage
+    integer :: ierr, auto_alloc
 
-    call create_fft_plan(plan_fw, use_cufftmp, fft_n(1), fft_n(2), fft_n(3), &
-                         fw_type, 'Forward'//label, worksize_fw, stat, &
-                         no_auto_alloc)
-    if (present(stat)) then
-      if (stat /= 0) return
+    auto_alloc = 1
+    if (present(no_auto_alloc)) then
+      if (no_auto_alloc) auto_alloc = 0
     end if
-    fw_was_cufftmp = use_cufftmp
 
-    ! Create the backward plan with automatic cuFFTMp detection/fallback
-    call create_fft_plan(plan_bw, use_cufftmp, fft_n(1), fft_n(2), fft_n(3), &
-                         bw_type, 'Backward'//label, worksize_bw, stat, &
-                         no_auto_alloc)
-    if (present(stat)) then
-      if (stat /= 0) then
-        ierr = cufftDestroy(plan_fw)
-        return
+    ! A build without MPI has no cuFFTMp: fft.cu then plans plain cuFFT
+    ierr = x3d2_fft_create(fft, fft_n(1), fft_n(2), fft_n(3), &
+                           merge(1, 0, use_cufftmp), MPI_COMM_WORLD, &
+                           auto_alloc, w, used_mp, mp_err, mp_stage)
+    if (mp_err /= 0) then
+      if (mp_stage == 1) then
+        call log_warn('cuFFTMp: MPI attach failed (error '//str(mp_err)//')')
+      else
+        call log_warn('cuFFTMp: Plan creation failed (error ' &
+                      //str(mp_err)//')')
       end if
+      call log_warn('Falling back to cuFFT')
     end if
-
-    ! If the backward plan forced the fallback, rebuild the forward plan too
-    if (fw_was_cufftmp .and. (.not. use_cufftmp)) then
-      ierr = cufftDestroy(plan_fw)
-      call check_cufft(ierr, 'cufftDestroy (fwd, cuFFTMp fallback rebuild)')
-      call create_fft_plan(plan_fw, use_cufftmp, fft_n(1), fft_n(2), &
-                           fft_n(3), fw_type, 'Forward'//label, worksize_fw, &
-                           stat)
-      if (present(stat)) then
-        if (stat /= 0) then
-          ierr = cufftDestroy(plan_bw)
-          return
-        end if
-      end if
+    if (present(stat)) then
+      stat = ierr
+      if (ierr /= 0) return
     end if
+    call check_cufft(ierr, '3D FFT plan generation'//label)
 
-  end subroutine create_fft_plan_pair
+    use_cufftmp = used_mp == 1
+    if (present(work)) work = w
+
+  end subroutine create_fft
 
   pure function cuda_fft_decomp_reason(bc_code, cdims, nproc_dir) &
     result(reason)
@@ -463,8 +352,8 @@ contains
   end subroutine cuda_fft_spectral_dims
 
   pure subroutine cuda_fft_plan_setup(bc_code, dims_glob, dims_loc, fft_n, &
-                                      fft_n_loc, fw_type, bw_type)
-    !! The cuFFT plan dimensions and types of a BC class. The 100 case
+                                      fft_n_loc)
+    !! The cuFFT plan dimensions of a BC class. The 100 case
     !! transposes X<->Y and runs the FFT on (ny, nx, nz), the 110 and 111
     !! cases transpose to (nz, nx, ny) with R2C along Z, and the 000 and 010
     !! cases
@@ -476,7 +365,6 @@ contains
     integer, intent(in) :: bc_code
     integer, intent(in) :: dims_glob(3), dims_loc(3)
     integer, intent(out) :: fft_n(3), fft_n_loc(2)
-    integer, intent(out) :: fw_type, bw_type
 
     if (bc_code == FFT_BC_100) then
       ! 100: transpose X<->Y, FFT on (ny, nx, nz)
@@ -490,14 +378,6 @@ contains
       ! 000, 010: FFT on (nx, ny, nz)
       fft_n = dims_glob
       fft_n_loc = [dims_loc(1), dims_loc(2)]
-    end if
-
-    if (is_sp) then
-      fw_type = CUFFT_R2C
-      bw_type = CUFFT_C2R
-    else
-      fw_type = CUFFT_D2Z
-      bw_type = CUFFT_Z2D
     end if
 
   end subroutine cuda_fft_plan_setup
@@ -549,7 +429,6 @@ contains
     integer :: dims_glob(3), dims_loc(3), n_spec(3), n_sp_st(3)
     integer :: n_blk(3), blk_st(3)
     integer :: fft_n(3), fft_n_loc(2)
-    integer :: fw_plan_type, bw_plan_type
     integer :: fft_bc
 
     ! Set ahead of everything else, base_init reads it
@@ -613,8 +492,7 @@ contains
     nz = self%nz_glob
 
     ! Determine FFT plan dimensions and types
-    call cuda_fft_plan_setup(fft_bc, dims_glob, dims_loc, fft_n, &
-                             fft_n_loc, fw_plan_type, bw_plan_type)
+    call cuda_fft_plan_setup(fft_bc, dims_glob, dims_loc, fft_n, fft_n_loc)
 
     allocate (self%waves_dev(self%nx_spec, self%ny_spec, self%nz_spec))
     self%waves_dev = self%waves
@@ -638,10 +516,9 @@ contains
     ! their device state there.
     call self%init_case(mesh)
 
-    call self%create_plans(mesh, fft_n, fft_n_loc, fw_plan_type, &
-                           bw_plan_type)
+    call self%create_plans(mesh, fft_n, fft_n_loc)
 
-    ! use_cufftmp is only settled once create_fft_plan has run, because plain
+    ! use_cufftmp is only settled once create_fft has run, because plain
     ! cuFFT is a fallback taken inside it, so unlike the decomposition checks
     ! above this one cannot move ahead of the plans. The 010, 100 and 110
     ! cases need cuFFTMp on more than one rank.
@@ -766,8 +643,7 @@ contains
 
   end subroutine init_dim2_mirror
 
-  subroutine create_plans(self, mesh, fft_n, fft_n_loc, fw_plan_type, &
-                          bw_plan_type)
+  subroutine create_plans(self, mesh, fft_n, fft_n_loc)
     !! Standard R2C/C2R plans on the grid permuted into the spectral layout,
     !! with cuFFTMp fallback. This serves the 000, 010 and 100 cases. fft_n
     !! and fft_n_loc are the plan dimensions from cuda_fft_plan_setup.
@@ -776,35 +652,22 @@ contains
     class(cuda_poisson_fft_t) :: self
     type(mesh_t), intent(in) :: mesh
     integer, intent(in) :: fft_n(3), fft_n_loc(2)
-    integer, intent(in) :: fw_plan_type, bw_plan_type
 
-    integer :: ierr
+    call create_fft(self%fft, self%use_cufftmp, fft_n, '')
 
-    call create_fft_plan_pair(self%plan3D_fw, self%plan3D_bw, &
-                              self%use_cufftmp, fft_n, &
-                              fw_plan_type, bw_plan_type, '')
-
-    ! Allocate storage - cuFFTMp uses xtdesc, cuFFT uses c_dev
+    ! cuFFTMp works in place in the padded local slab
     if (self%use_cufftmp) then
-      ierr = cufftXtMalloc(self%plan3D_fw, self%xtdesc, &
-                           CUFFT_XT_FORMAT_INPLACE)
-      call check_cufft(ierr, 'cufftXtMalloc')
-    else
-      ! For R2C: nx_spec is nx/2+1 (or ny/2+1 for 100 case)
-      allocate (self%c_dev(self%nx_spec, self%ny_spec, self%nz_spec))
-      allocate (self%r_dev(fft_n_loc(1), fft_n_loc(2), self%nz_loc))
-    end if
-
-    if (self%use_cufftmp) then
+      call alloc_views(self, [2*(fft_n_loc(1)/2 + 1), fft_n_loc(2), &
+                              self%nz_loc])
       call log_info('Using cuFFTMp for FFT')
     else
+      call alloc_views(self, [fft_n_loc(1), fft_n_loc(2), self%nz_loc])
       call log_info('Using cuFFT for FFT')
     end if
 
   end subroutine create_plans
 
-  subroutine create_plans_110(self, mesh, fft_n, fft_n_loc, fw_plan_type, &
-                              bw_plan_type)
+  subroutine create_plans_110(self, mesh, fft_n, fft_n_loc)
     !! R2C with Z-transpose, on (nz, nx, ny). A single rank keeps the plain
     !! cuFFT path; on multiple ranks cuFFTMp distributes the transform, and
     !! the physical Z-slab is redistributed into its Y-slab input through an
@@ -814,9 +677,8 @@ contains
     class(cuda_poisson_11x_t) :: self
     type(mesh_t), intent(in) :: mesh
     integer, intent(in) :: fft_n(3), fft_n_loc(2)
-    integer, intent(in) :: fw_plan_type, bw_plan_type
 
-    integer :: ierr, nx, ny, nz
+    integer :: nx, ny, nz, ny_l
 
     nx = self%nx_glob
     ny = self%ny_glob
@@ -824,35 +686,50 @@ contains
 
     self%use_cufftmp = mesh%par%nproc > 1
 
-    call create_fft_plan_pair(self%plan3D_fw, self%plan3D_bw, &
-                              self%use_cufftmp, fft_n, &
-                              fw_plan_type, bw_plan_type, ' 110')
+    call create_fft(self%fft, self%use_cufftmp, fft_n, ' (110)')
 
     if (self%use_cufftmp) then
-      ierr = cufftXtMalloc(self%plan3D_fw, self%xtdesc, &
-                           CUFFT_XT_FORMAT_INPLACE)
-      call check_cufft(ierr, 'cufftXtMalloc')
+      ! The real view is the cuFFTMp Y-slab (2*(nz/2+1), nx, ny_l)
+      ny_l = ny/mesh%par%nproc_dir(3)
+      call alloc_views(self, [2*(nz/2 + 1), nx, ny_l])
 
       ! All-to-all buffers between the physical Z-slab (nx, ny, nz_l) and
       ! the cuFFTMp Y-slab (nz, nx, ny_l), sized (nz_l, nx, ny_l, nproc).
-      allocate (self%r_a2a_send_dev(self%nz_loc, nx, &
-                                    ny/mesh%par%nproc_dir(3), &
+      allocate (self%r_a2a_send_dev(self%nz_loc, nx, ny_l, &
                                     mesh%par%nproc_dir(3)))
-      allocate (self%r_a2a_recv_dev(self%nz_loc, nx, &
-                                    ny/mesh%par%nproc_dir(3), &
+      allocate (self%r_a2a_recv_dev(self%nz_loc, nx, ny_l, &
                                     mesh%par%nproc_dir(3)))
 
       call log_info('Using cuFFTMp R2C (Z-transpose) for FFT (110 case)')
     else
       ! Transposed real workspace (nz, nx, ny)
-      allocate (self%r_dev_110(nz, nx, ny))
-      ! Spectral complex workspace (nz/2+1, nx, ny)
-      allocate (self%c_dev(self%nx_spec, self%ny_spec, self%nz_spec))
+      call alloc_views(self, [nz, nx, ny])
 
       call log_info('Using cuFFT R2C (Z-transpose) for FFT (110 case)')
     end if
 
   end subroutine create_plans_110
+
+  subroutine alloc_views(self, r_ext)
+    !! Allocates the transform buffers and points r_view, with extents
+    !! r_ext, and c_view at them
+    implicit none
+
+    class(cuda_poisson_fft_t) :: self
+    integer, intent(in) :: r_ext(3)
+
+    integer :: c_ext(3)
+
+    c_ext = [self%nx_spec, self%ny_spec, self%nz_spec]
+    ! The counts pass 2**31 on one GPU from about 1300**3
+    call check_cufft(x3d2_fft_alloc(self%fft, &
+                                    product(int(r_ext, c_long_long)), &
+                                    product(int(c_ext, c_long_long))), &
+                     'FFT buffer allocation')
+    call c_f_pointer(x3d2_fft_real(self%fft), self%r_view, r_ext)
+    call c_f_pointer(x3d2_fft_spectral(self%fft), self%c_view, c_ext)
+
+  end subroutine alloc_views
 
   subroutine solve_poisson_000_cuda(self, f, temp)
     !! The 000 case has nothing to reorder, so it transforms f in place.
@@ -867,25 +744,6 @@ contains
 
   end subroutine solve_poisson_000_cuda
 
-  subroutine yslab_view_110(self, d_dev)
-    !! Points d_dev at the cuFFTMp Y-slab real view (2*(nz/2+1), nx, ny_l)
-    !! of the descriptor allocation.
-    implicit none
-
-    class(cuda_poisson_11x_t), intent(in) :: self
-    real(dp), device, pointer, contiguous, dimension(:, :, :), &
-      intent(out) :: d_dev
-
-    type(cudaXtDesc), pointer :: descriptor
-    integer :: ny_l
-
-    ny_l = self%ny_glob/self%mesh%par%nproc_dir(3)
-    call c_f_pointer(self%xtdesc%descriptor, descriptor)
-    call c_f_pointer(descriptor%data(1), d_dev, &
-                     [2*(self%nz_glob/2 + 1), self%nx_glob, ny_l])
-
-  end subroutine yslab_view_110
-
   subroutine fft_forward_110_cuda(self, f)
     !! Forward FFT for the 110 and 111 cases: transpose
     !! (nx,ny,nz)->(nz,nx,ny), folding z in 111, then R2C
@@ -894,9 +752,7 @@ contains
     class(cuda_poisson_11x_t) :: self
     class(field_t), intent(in) :: f
 
-    real(dp), device, pointer, contiguous :: padded_dev(:, :, :), &
-                                             d_dev(:, :, :)
-    integer :: ierr
+    real(dp), device, pointer, contiguous :: padded_dev(:, :, :)
 
     select type (f)
     type is (cuda_field_t)
@@ -907,31 +763,19 @@ contains
       ! Redistribute the physical Z-slab (nx, ny, nz_l) into the cuFFTMp
       ! Y-slab (2*(nz/2+1), nx, ny_l) through an MPI_Alltoall, in place of
       ! the local transpose the single rank path uses.
-      call yslab_view_110(self, d_dev)
-
-      call self%redistribute_110_to_yslab(padded_dev, d_dev)
-
-      ierr = cufftXtExecDescriptor(self%plan3D_fw, self%xtdesc, self%xtdesc, &
-                                   CUFFT_FORWARD)
+      call self%redistribute_110_to_yslab(padded_dev, self%r_view)
     else
       ! Transpose (nx, ny, nz) -> (nz, nx, ny)
       call check_cuda(x3d2_cuda_transpose_xyz_to_zxy( &
-                      self%r_dev_110, size(self%r_dev_110, 1), &
-                      size(self%r_dev_110, 2), &
+                      self%r_view, size(self%r_view, 1), &
+                      size(self%r_view, 2), &
                       padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
                       self%nx_loc, self%ny_loc, self%nz_loc, &
                       merge(1, 0, self%fold_z)), 'transpose_xyz_to_zxy')
-
-      ! R2C FFT on transposed data
-#ifdef SINGLE_PREC
-      ierr = cufftExecR2C_C(self%plan3D_fw, c_loc(self%r_dev_110), &
-                            c_loc(self%c_dev))
-#else
-      ierr = cufftExecD2Z(self%plan3D_fw, self%r_dev_110, self%c_dev)
-#endif
     end if
 
-    call check_cufft(ierr, 'Forward R2C FFT (110 Z-transpose case)')
+    call check_cufft(x3d2_fft_forward(self%fft), &
+                     'Forward R2C FFT (110 Z-transpose case)')
 
   end subroutine fft_forward_110_cuda
 
@@ -943,29 +787,15 @@ contains
     class(cuda_poisson_11x_t) :: self
     class(field_t), intent(inout) :: f
 
-    real(dp), device, pointer, contiguous :: padded_dev(:, :, :), &
-                                             d_dev(:, :, :)
-    integer :: ierr
+    real(dp), device, pointer, contiguous :: padded_dev(:, :, :)
 
     select type (f)
     type is (cuda_field_t)
       padded_dev => f%data_d
     end select
 
-    if (self%use_cufftmp) then
-      ierr = cufftXtExecDescriptor(self%plan3D_bw, self%xtdesc, self%xtdesc, &
-                                   CUFFT_INVERSE)
-    else
-      ! C2R FFT
-#ifdef SINGLE_PREC
-      ierr = cufftExecC2R_C(self%plan3D_bw, c_loc(self%c_dev), &
-                            c_loc(self%r_dev_110))
-#else
-      ierr = cufftExecZ2D(self%plan3D_bw, self%c_dev, self%r_dev_110)
-#endif
-    end if
-
-    call check_cufft(ierr, 'Backward C2R FFT (110 Z-transpose case)')
+    call check_cufft(x3d2_fft_backward(self%fft), &
+                     'Backward C2R FFT (110 Z-transpose case)')
 
     ! ensure untouched padded/halo entries are deterministic
     padded_dev = 0._dp
@@ -974,15 +804,13 @@ contains
       ! Redistribute the cuFFTMp Y-slab back into the physical Z-slab
       ! (nx, ny, nz_l) through an MPI_Alltoall, in place of the local
       ! transpose the single rank path uses.
-      call yslab_view_110(self, d_dev)
-
-      call self%redistribute_110_to_zslab(d_dev, padded_dev)
+      call self%redistribute_110_to_zslab(self%r_view, padded_dev)
     else
       ! Transpose (nz, nx, ny) -> (nx, ny, nz)
       call check_cuda(x3d2_cuda_transpose_zxy_to_xyz( &
                       padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
-                      self%r_dev_110, size(self%r_dev_110, 1), &
-                      size(self%r_dev_110, 2), &
+                      self%r_view, size(self%r_view, 1), &
+                      size(self%r_view, 2), &
                       self%nx_loc, self%ny_loc, self%nz_loc, &
                       merge(1, 0, self%fold_z)), 'transpose_zxy_to_xyz')
     end if
@@ -1163,55 +991,23 @@ contains
     class(cuda_poisson_100_t) :: self
     class(field_t), intent(in) :: f
 
-    real(dp), device, pointer, contiguous :: padded_dev(:, :, :), &
-                                             d_dev(:, :, :)
-    type(cudaXtDesc), pointer :: descriptor
-
-    integer :: ierr
+    real(dp), device, pointer, contiguous :: padded_dev(:, :, :)
 
     select type (f)
     type is (cuda_field_t)
       padded_dev => f%data_d
     end select
 
-    if (self%use_cufftmp) then
-      call c_f_pointer(self%xtdesc%descriptor, descriptor)
+    ! Copy with transpose: src(nx,ny,nz) -> dst(ny,nx,nz). On cuFFTMp the
+    ! real view is (2*(ny/2 +1), nx, nz), see issue #279.
+    call check_cuda(x3d2_cuda_memcpy3d_transpose( &
+                    self%r_view, size(self%r_view, 1), size(self%r_view, 2), &
+                    padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
+                    self%nx_loc, self%ny_loc, self%nz_loc), &
+                    'memcpy3D_with_transpose')
 
-      ! For 100 case with transposed FFT plan (ny, nx, nz):
-      ! The descriptor has shape (2*(ny/2 +1), nx, nz) for R2C output (see: issue #279)
-      call c_f_pointer(descriptor%data(1), d_dev, &
-                       [2*(self%ny_loc/2 + 1), self%nx_loc, self%nz_loc])
-
-      ! Copy with transpose: src(nx,ny,nz) -> dst(ny,nx,nz)
-      call check_cuda(x3d2_cuda_memcpy3d_transpose( &
-                      d_dev, size(d_dev, 1), size(d_dev, 2), &
-                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
-                      self%nx_loc, self%ny_loc, self%nz_loc), &
-                      'memcpy3D_with_transpose')
-
-      ierr = cufftXtExecDescriptor(self%plan3D_fw, self%xtdesc, self%xtdesc, &
-                                   CUFFT_FORWARD)
-    else
-      ! using standard cuFFT with explicit real workspace
-      call c_f_pointer(c_loc(self%r_dev), d_dev, &
-                       [self%ny_loc, self%nx_loc, self%nz_loc])
-
-      ! copy with transpose: src(nx,ny,nz) -> dst(ny,nx,nz)
-      call check_cuda(x3d2_cuda_memcpy3d_transpose( &
-                      d_dev, size(d_dev, 1), size(d_dev, 2), &
-                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
-                      self%nx_loc, self%ny_loc, self%nz_loc), &
-                      'memcpy3D_with_transpose')
-
-#ifdef SINGLE_PREC
-      ierr = cufftExecR2C_C(self%plan3D_fw, c_loc(self%r_dev), &
-                            c_loc(self%c_dev))
-#else
-      ierr = cufftExecD2Z(self%plan3D_fw, self%r_dev, self%c_dev)
-#endif
-    end if
-
-    call check_cufft(ierr, 'Forward 3D FFT execution (100 case)')
+    call check_cufft(x3d2_fft_forward(self%fft), &
+                     'Forward 3D FFT execution (100 case)')
 
   end subroutine fft_forward_100_cuda
 
@@ -1221,58 +1017,25 @@ contains
     class(cuda_poisson_100_t) :: self
     class(field_t), intent(inout) :: f
 
-    real(dp), device, pointer, contiguous :: padded_dev(:, :, :), &
-                                             d_dev(:, :, :)
-    type(cudaXtDesc), pointer :: descriptor
-
-    integer :: ierr
+    real(dp), device, pointer, contiguous :: padded_dev(:, :, :)
 
     select type (f)
     type is (cuda_field_t)
       padded_dev => f%data_d
     end select
 
-    if (self%use_cufftmp) then
-      ierr = cufftXtExecDescriptor(self%plan3D_bw, self%xtdesc, self%xtdesc, &
-                                   CUFFT_INVERSE)
-    else
-      ! using standard cuFFT with explicit real workspace
-#ifdef SINGLE_PREC
-      ierr = cufftExecC2R_C(self%plan3D_bw, c_loc(self%c_dev), &
-                            c_loc(self%r_dev))
-#else
-      ierr = cufftExecZ2D(self%plan3D_bw, self%c_dev, self%r_dev)
-#endif
-    end if
+    call check_cufft(x3d2_fft_backward(self%fft), &
+                     'Backward 3D FFT execution (100 case)')
 
-    call check_cufft(ierr, 'Backward 3D FFT execution (100 case)')
+    ! ensure untouched padded/halo entries are deterministic
+    if (.not. self%use_cufftmp) padded_dev = 0._dp
 
-    if (self%use_cufftmp) then
-      call c_f_pointer(self%xtdesc%descriptor, descriptor)
-      call c_f_pointer(descriptor%data(1), d_dev, &
-                       [2*(self%ny_loc/2 + 1), self%nx_loc, self%nz_loc])
-
-      ! Copy with transpose back: src(ny,nx,nz) -> dst(nx,ny,nz)
-      call check_cuda(x3d2_cuda_memcpy3d_transpose_back( &
-                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
-                      d_dev, size(d_dev, 1), size(d_dev, 2), &
-                      self%nx_loc, self%ny_loc, self%nz_loc), &
-                      'memcpy3D_with_transpose_back')
-    else
-      ! ensure untouched padded/halo entries are deterministic
-      padded_dev = 0._dp
-
-      ! cast r_dev as (ny, nx, nz) real buffer
-      call c_f_pointer(c_loc(self%r_dev), d_dev, &
-                       [self%ny_loc, self%nx_loc, self%nz_loc])
-
-      ! copy with transpose back: src(ny,nx,nz) -> dst(nx,ny,nz)
-      call check_cuda(x3d2_cuda_memcpy3d_transpose_back( &
-                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
-                      d_dev, size(d_dev, 1), size(d_dev, 2), &
-                      self%nx_loc, self%ny_loc, self%nz_loc), &
-                      'memcpy3D_with_transpose_back')
-    end if
+    ! Copy with transpose back: src(ny,nx,nz) -> dst(nx,ny,nz)
+    call check_cuda(x3d2_cuda_memcpy3d_transpose_back( &
+                    padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
+                    self%r_view, size(self%r_view, 1), size(self%r_view, 2), &
+                    self%nx_loc, self%ny_loc, self%nz_loc), &
+                    'memcpy3D_with_transpose_back')
 
   end subroutine fft_backward_100_cuda
 
@@ -1282,53 +1045,20 @@ contains
     class(cuda_poisson_fft_t) :: self
     class(field_t), intent(in) :: f
 
-    real(dp), device, pointer, contiguous :: padded_dev(:, :, :), &
-                                             d_dev(:, :, :)
-
-    type(cudaXtDesc), pointer :: descriptor
-
-    integer :: ierr
+    real(dp), device, pointer, contiguous :: padded_dev(:, :, :)
 
     select type (f)
     type is (cuda_field_t)
       padded_dev => f%data_d
     end select
 
-    if (self%use_cufftmp) then
-      ! using cuFFTMp
+    call check_cuda(x3d2_cuda_memcpy3d( &
+                    self%r_view, size(self%r_view, 1), size(self%r_view, 2), &
+                    padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
+                    self%nx_loc, self%ny_loc, self%nz_loc), &
+                    'memcpy3D')
 
-      call c_f_pointer(self%xtdesc%descriptor, descriptor)
-      call c_f_pointer(descriptor%data(1), d_dev, &
-                       [2*(self%nx_loc/2 + 1), self%ny_loc, self%nz_loc])
-
-      call check_cuda(x3d2_cuda_memcpy3d( &
-                      d_dev, size(d_dev, 1), size(d_dev, 2), &
-                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
-                      self%nx_loc, self%ny_loc, self%nz_loc), &
-                      'memcpy3D')
-
-      ierr = cufftXtExecDescriptor(self%plan3D_fw, self%xtdesc, self%xtdesc, &
-                                   CUFFT_FORWARD)
-    else
-      ! using standard cuFFT with explicit real workspace
-      call c_f_pointer(c_loc(self%r_dev), d_dev, &
-                       [self%nx_loc, self%ny_loc, self%nz_loc])
-
-      call check_cuda(x3d2_cuda_memcpy3d( &
-                      d_dev, size(d_dev, 1), size(d_dev, 2), &
-                      padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
-                      self%nx_loc, self%ny_loc, self%nz_loc), &
-                      'memcpy3D')
-
-#ifdef SINGLE_PREC
-      ierr = cufftExecR2C_C(self%plan3D_fw, c_loc(self%r_dev), &
-                            c_loc(self%c_dev))
-#else
-      ierr = cufftExecD2Z(self%plan3D_fw, self%r_dev, self%c_dev)
-#endif
-    end if
-
-    call check_cufft(ierr, 'Forward 3D FFT execution')
+    call check_cufft(x3d2_fft_forward(self%fft), 'Forward 3D FFT execution')
 
   end subroutine fft_forward_cuda
 
@@ -1338,51 +1068,22 @@ contains
     class(cuda_poisson_fft_t) :: self
     class(field_t), intent(inout) :: f
 
-    real(dp), device, pointer, contiguous :: padded_dev(:, :, :), &
-                                             d_dev(:, :, :)
-
-    type(cudaXtDesc), pointer :: descriptor
-
-    integer :: ierr
+    real(dp), device, pointer, contiguous :: padded_dev(:, :, :)
 
     select type (f)
     type is (cuda_field_t)
       padded_dev => f%data_d
     end select
 
-    if (self%use_cufftmp) then
-      ! using cuFFTMp
-      ierr = cufftXtExecDescriptor(self%plan3D_bw, self%xtdesc, self%xtdesc, &
-                                   CUFFT_INVERSE)
-    else
-      ! using standard cuFFT with explicit real workspace
-#ifdef SINGLE_PREC
-      ierr = cufftExecC2R_C(self%plan3D_bw, c_loc(self%c_dev), &
-                            c_loc(self%r_dev))
-#else
-      ierr = cufftExecZ2D(self%plan3D_bw, self%c_dev, self%r_dev)
-#endif
-    end if
+    call check_cufft(x3d2_fft_backward(self%fft), &
+                     'Backward 3D FFT execution')
 
-    call check_cufft(ierr, 'Backward 3D FFT execution')
-
-    if (self%use_cufftmp) then
-      ! cuFFTMp path: cast xtdesc as (nx+2, ny, nz) real buffer
-      call c_f_pointer(self%xtdesc%descriptor, descriptor)
-      call c_f_pointer(descriptor%data(1), d_dev, &
-                       [2*(self%nx_loc/2 + 1), self%ny_loc, self%nz_loc])
-    else
-      ! ensure untouched padded/halo entries are deterministic
-      padded_dev = 0._dp
-
-      ! cuFFT path: cast r_dev as (nx, ny, nz) real buffer
-      call c_f_pointer(c_loc(self%r_dev), d_dev, &
-                       [self%nx_loc, self%ny_loc, self%nz_loc])
-    end if
+    ! ensure untouched padded/halo entries are deterministic
+    if (.not. self%use_cufftmp) padded_dev = 0._dp
 
     call check_cuda(x3d2_cuda_memcpy3d( &
                     padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
-                    d_dev, size(d_dev, 1), size(d_dev, 2), &
+                    self%r_view, size(self%r_view, 1), size(self%r_view, 2), &
                     self%nx_loc, self%ny_loc, self%nz_loc), &
                     'memcpy3D')
 
@@ -1393,21 +1094,9 @@ contains
 
     class(cuda_poisson_000_t) :: self
 
-    type(cudaXtDesc), pointer :: descriptor
-
     complex(dp), device, dimension(:, :, :), pointer, contiguous :: c_dev
 
-    ! Get pointer to the appropriate FFT data storage
-    if (self%use_cufftmp) then
-      ! cuFFTMp path: get pointer from xtdesc
-      call c_f_pointer(self%xtdesc%descriptor, descriptor)
-      call c_f_pointer(descriptor%data(1), c_dev, &
-                       [self%nx_spec, self%ny_spec, self%nz_spec])
-    else
-      ! cuFFT path: get pointer to self%c_dev
-      call c_f_pointer(c_loc(self%c_dev), c_dev, &
-                       [self%nx_spec, self%ny_spec, self%nz_spec])
-    end if
+    c_dev => self%c_view
 
     ! Postprocess div_u in spectral space
     call check_cuda(x3d2_cuda_process_spectral_000( &
@@ -1426,19 +1115,9 @@ contains
 
     class(cuda_poisson_100_t) :: self
 
-    type(cudaXtDesc), pointer :: descriptor
-
     complex(dp), device, dimension(:, :, :), pointer, contiguous :: c_dev
 
-    ! Get pointer to the appropriate FFT data storage
-    if (self%use_cufftmp) then
-      call c_f_pointer(self%xtdesc%descriptor, descriptor)
-      call c_f_pointer(descriptor%data(1), c_dev, &
-                       [self%nx_spec, self%ny_spec, self%nz_spec])
-    else
-      call c_f_pointer(c_loc(self%c_dev), c_dev, &
-                       [self%nx_spec, self%ny_spec, self%nz_spec])
-    end if
+    c_dev => self%c_view
 
     ! Note the spectral component names describe the 010 layout, so in
     ! the 100 case nx_spec counts Y (R2C) modes, ny_spec counts the local
@@ -1628,24 +1307,12 @@ contains
 
     class(cuda_poisson_010_t) :: self
 
-    type(cudaXtDesc), pointer :: descriptor
-
     complex(dp), device, dimension(:, :, :), pointer, contiguous :: c_dev
     real(dp), device, dimension(:, :, :), pointer :: r_yslab, r_zslab
     integer :: off, inc
     integer :: ny_solve, y_st_solve, z_off, nz_l, n_k
 
-    ! Get pointer to the appropriate FFT data storage
-    if (self%use_cufftmp) then
-      ! cuFFTMp path: get pointer from xtdesc
-      call c_f_pointer(self%xtdesc%descriptor, descriptor)
-      call c_f_pointer(descriptor%data(1), c_dev, &
-                       [self%nx_spec, self%ny_spec, self%nz_spec])
-    else
-      ! cuFFT path: get pointer to self%c_dev
-      call c_f_pointer(c_loc(self%c_dev), c_dev, &
-                       [self%nx_spec, self%ny_spec, self%nz_spec])
-    end if
+    c_dev => self%c_view
 
     ! Postprocess div_u in spectral space
     if (.not. self%stretched_y .and. self%mesh%par%nproc == 1) then
@@ -1681,7 +1348,7 @@ contains
         nz_l = self%nz_glob/self%mesh%par%nproc
         z_off = nz_l*self%mesh%par%nrank
 
-        call c_f_pointer(descriptor%data(1), r_yslab, &
+        call c_f_pointer(x3d2_fft_real(self%fft), r_yslab, &
                          [2*self%nx_spec, self%ny_spec, self%nz_spec])
         call c_f_pointer(c_loc(self%c_zslab_dev), r_zslab, &
                          [2*self%nx_spec, self%ny_glob, nz_l])
@@ -1787,19 +1454,10 @@ contains
 
     class(cuda_poisson_11x_t) :: self
 
-    type(cudaXtDesc), pointer :: descriptor
     complex(dp), device, dimension(:, :, :), pointer, contiguous :: c_dev
     integer :: nz_h, n1, n2
 
-    ! Get pointer to the appropriate FFT data storage
-    if (self%use_cufftmp) then
-      call c_f_pointer(self%xtdesc%descriptor, descriptor)
-      call c_f_pointer(descriptor%data(1), c_dev, &
-                       [self%nx_spec, self%ny_spec, self%nz_spec])
-    else
-      call c_f_pointer(c_loc(self%c_dev), c_dev, &
-                       [self%nx_spec, self%ny_spec, self%nz_spec])
-    end if
+    c_dev => self%c_view
 
     nz_h = self%nx_spec  ! = nz/2+1 (1st dim of spectral array)
 
