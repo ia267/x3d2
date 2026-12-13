@@ -163,6 +163,215 @@ __global__ void der_univ_subs_exact(Pencil<real_t> du, PencilIn<real_t> x_s,
   substitute(du, i, b, n, x_s(i, 0, b), x_e(i, 0, b), dist_sa, dist_sc, strch);
 }
 
+// The fused transport terms of one velocity component along a decomposed
+// direction: the first phase of three distributed solves at once, d1(u)
+// (du), d1(u*v) (dud) and d2(u) (d2u), sharing the loads of u and v, and
+// then one second phase that combines them into
+// r_du = -1/2*(v*du + dud) + nu*d2u. Each solve is der_univ_dist's.
+
+// The coefficient arrays of one operator (cuda_tdsops_t).
+struct DistOp {
+  const real_t *coeffs_s, *coeffs_e, *coeffs, *fw, *bw, *af;
+};
+
+// The stencil sum of row coefficients c(k) on positions p0..p0+8 of u, or
+// of u*v for the d1(u*v) solve, whose terms are (c*u)*v.
+template <bool uv, typename Coef>
+__device__ __forceinline__ real_t row_sum(Coef c, const LineWithHalos &u,
+                                          const LineWithHalos &v, int i, int p0,
+                                          int b) {
+  return stencil_sum<n_stencil>([&](int k) {
+    const real_t uk = u(i, p0 + k, b);
+    if (uv) return Term{c(k) * uk, v(i, p0 + k, b)};
+    return Term{c(k), uk};
+  });
+}
+
+// One forward-elimination step of der_univ_dist: rows 0 and 1 are only
+// scaled by af, the others eliminate with factor a.
+__device__ __forceinline__ real_t eliminate(real_t rhs, real_t prev,
+                                            const real_t *fw, real_t a, int j) {
+  return fw[j] * fmadd(-a, prev, rhs);
+}
+
+__global__ void transeq_3fused_dist(
+    Pencil<real_t> du, Pencil<real_t> dud, Pencil<real_t> d2u,
+    Pencil<real_t> send_du_s, Pencil<real_t> send_du_e,
+    Pencil<real_t> send_dud_s, Pencil<real_t> send_dud_e,
+    Pencil<real_t> send_d2u_s, Pencil<real_t> send_d2u_e, LineWithHalos u,
+    LineWithHalos v, int n_tds, DistOp o1, DistOp ouv, DistOp o2) {
+  const int i = threadIdx.x;
+  const int b = blockIdx.x;
+  const int n_rhs = u.n_rhs;
+
+  // The first four rows, from column r of coeffs_s.
+  real_t p1 = 0, puv = 0, p2 = 0;
+#pragma unroll
+  for (int r = 0; r < 4; ++r) {
+    auto cs = [&](const DistOp &o) {
+      return [=](int k) { return stencil(o.coeffs_s, k, r); };
+    };
+    const real_t s1 = row_sum<false>(cs(o1), u, v, i, r - 4, b);
+    const real_t suv = row_sum<true>(cs(ouv), u, v, i, r - 4, b);
+    const real_t s2 = row_sum<false>(cs(o2), u, v, i, r - 4, b);
+    if (r < 2) {
+      p1 = s1 * o1.af[r];
+      puv = suv * ouv.af[r];
+      p2 = s2 * o2.af[r];
+    } else {
+      p1 = eliminate(s1, p1, o1.fw, o1.af[2], r);
+      puv = eliminate(suv, puv, ouv.fw, ouv.af[2], r);
+      p2 = eliminate(s2, p2, o2.fw, o2.af[2], r);
+    }
+    du(i, r, b) = p1;
+    dud(i, r, b) = puv;
+    d2u(i, r, b) = p2;
+  }
+
+  // The interior, with the bulk coefficients and the window u, v(j-4..j+4)
+  // in registers.
+  real_t c1[n_stencil], cuv[n_stencil], c2[n_stencil];
+  real_t uw[n_stencil], vw[n_stencil];
+#pragma unroll
+  for (int k = 0; k < n_stencil; ++k) {
+    c1[k] = o1.coeffs[k];
+    cuv[k] = ouv.coeffs[k];
+    c2[k] = o2.coeffs[k];
+  }
+#pragma unroll
+  for (int k = 0; k < n_stencil - 1; ++k) {
+    uw[k] = u.u(i, k, b);
+    vw[k] = v.u(i, k, b);
+  }
+  const real_t a1 = o1.af[4], auv = ouv.af[4], a2 = o2.af[4];
+  for (int j = 4; j < n_rhs - 4; ++j) {
+    uw[n_stencil - 1] = u.u(i, j + 4, b);
+    vw[n_stencil - 1] = v.u(i, j + 4, b);
+    const real_t s1 =
+        stencil_sum<n_stencil>([&](int k) { return Term{c1[k], uw[k]}; });
+    const real_t suv = stencil_sum<n_stencil>(
+        [&](int k) { return Term{cuv[k] * uw[k], vw[k]}; });
+    const real_t s2 =
+        stencil_sum<n_stencil>([&](int k) { return Term{c2[k], uw[k]}; });
+    p1 = eliminate(s1, p1, o1.fw, a1, j);
+    puv = eliminate(suv, puv, ouv.fw, auv, j);
+    p2 = eliminate(s2, p2, o2.fw, a2, j);
+    du(i, j, b) = p1;
+    dud(i, j, b) = puv;
+    d2u(i, j, b) = p2;
+#pragma unroll
+    for (int k = 0; k < n_stencil - 1; ++k) {
+      uw[k] = uw[k + 1];
+      vw[k] = vw[k + 1];
+    }
+  }
+
+  // The last four rows, from column r of coeffs_e.
+#pragma unroll
+  for (int r = 0; r < 4; ++r) {
+    const int j = n_rhs - 4 + r;
+    auto ce = [&](const DistOp &o) {
+      return [=](int k) { return stencil(o.coeffs_e, k, r); };
+    };
+    p1 = eliminate(row_sum<false>(ce(o1), u, v, i, j - 4, b), p1, o1.fw,
+                   o1.af[j], j);
+    puv = eliminate(row_sum<true>(ce(ouv), u, v, i, j - 4, b), puv, ouv.fw,
+                    ouv.af[j], j);
+    p2 = eliminate(row_sum<false>(ce(o2), u, v, i, j - 4, b), p2, o2.fw,
+                   o2.af[j], j);
+    du(i, j, b) = p1;
+    dud(i, j, b) = puv;
+    d2u(i, j, b) = p2;
+  }
+
+  send_du_e(i, 0, b) = du(i, n_tds - 1, b);
+  send_dud_e(i, 0, b) = dud(i, n_tds - 1, b);
+  send_d2u_e(i, 0, b) = d2u(i, n_tds - 1, b);
+
+  // Backward pass of the hybrid algorithm, down to row 1.
+  real_t n1 = du(i, n_tds - 2, b), nuv = dud(i, n_tds - 2, b),
+         n2 = d2u(i, n_tds - 2, b);
+  for (int j = n_tds - 3; j >= 1; --j) {
+    n1 = fmadd(-o1.bw[j], n1, du(i, j, b));
+    nuv = fmadd(-ouv.bw[j], nuv, dud(i, j, b));
+    n2 = fmadd(-o2.bw[j], n2, d2u(i, j, b));
+    du(i, j, b) = n1;
+    dud(i, j, b) = nuv;
+    d2u(i, j, b) = n2;
+  }
+  n1 = o1.fw[0] * fmadd(-o1.bw[0], n1, du(i, 0, b));
+  nuv = ouv.fw[0] * fmadd(-ouv.bw[0], nuv, dud(i, 0, b));
+  n2 = o2.fw[0] * fmadd(-o2.bw[0], n2, d2u(i, 0, b));
+  du(i, 0, b) = n1;
+  dud(i, 0, b) = nuv;
+  d2u(i, 0, b) = n2;
+  send_du_s(i, 0, b) = n1;
+  send_dud_s(i, 0, b) = nuv;
+  send_d2u_s(i, 0, b) = n2;
+}
+
+// The second-phase coefficient arrays of one operator.
+struct SubsOp {
+  const real_t *sa, *sc, *strch;
+};
+
+// The 2x2 systems of der_univ_subs: the line's first and last unknowns.
+__device__ __forceinline__ void line_ends(const SubsOp &o, real_t d_first,
+                                          real_t d_last, real_t recv_s,
+                                          real_t recv_e, int n, real_t &x_s,
+                                          real_t &x_e) {
+  const real_t bl = o.sa[0];
+  x_s = (1 / fmadd(-bl, bl, 1)) * fmadd(-bl, recv_s, d_first);
+  const real_t ur = o.sc[n - 1];
+  x_e = (1 / fmadd(-ur, ur, 1)) * fmadd(-ur, recv_e, d_last);
+}
+
+__global__ void transeq_3fused_subs(
+    Pencil<real_t> r_du, PencilIn<real_t> conv, PencilIn<real_t> dud,
+    PencilIn<real_t> d2u, PencilIn<real_t> recv_du_s,
+    PencilIn<real_t> recv_du_e, PencilIn<real_t> recv_dud_s,
+    PencilIn<real_t> recv_dud_e, PencilIn<real_t> recv_d2u_s,
+    PencilIn<real_t> recv_d2u_e, int n, real_t nu, SubsOp o1, SubsOp ouv,
+    SubsOp o2, const real_t *__restrict__ strch_cor) {
+  const int i = threadIdx.x;
+  const int b = blockIdx.x;
+
+  real_t du_s, du_e, dud_s, dud_e, d2u_s, d2u_e;
+  line_ends(o1, r_du(i, 0, b), r_du(i, n - 1, b), recv_du_s(i, 0, b),
+            recv_du_e(i, 0, b), n, du_s, du_e);
+  line_ends(ouv, dud(i, 0, b), dud(i, n - 1, b), recv_dud_s(i, 0, b),
+            recv_dud_e(i, 0, b), n, dud_s, dud_e);
+  line_ends(o2, d2u(i, 0, b), d2u(i, n - 1, b), recv_d2u_s(i, 0, b),
+            recv_d2u_e(i, 0, b), n, d2u_s, d2u_e);
+
+  // r_du = -1/2*(conv*du + dud) + nu*(d2u + du*strch_cor) at the ends,
+  // where each derivative is its unknown times its stretching.
+  auto end_value = [&](int j, real_t x1, real_t xuv, real_t x2) {
+    const real_t s1 = x1 * o1.strch[j];
+    const real_t adv =
+        fmadd(xuv, ouv.strch[j], conv(i, j, b) * x1 * o1.strch[j]);
+    const real_t visc = fmadd(s1, strch_cor[j], x2 * o2.strch[j]);
+    return fmadd(nu, visc, real_t(-0.5) * adv);
+  };
+  r_du(i, 0, b) = end_value(0, du_s, dud_s, d2u_s);
+
+  for (int j = 1; j < n - 1; ++j) {
+    const real_t t1 =
+        fmadd(-o1.sc[j], du_e, fmadd(-o1.sa[j], du_s, r_du(i, j, b))) *
+        o1.strch[j];
+    const real_t tuv =
+        fmadd(-ouv.sc[j], dud_e, fmadd(-ouv.sa[j], dud_s, dud(i, j, b))) *
+        ouv.strch[j];
+    const real_t t2 =
+        fmadd(t1, strch_cor[j],
+              fmadd(-o2.sc[j], d2u_e, fmadd(-o2.sa[j], d2u_s, d2u(i, j, b))) *
+                  o2.strch[j]);
+    r_du(i, j, b) = fmadd(nu, t2, real_t(-0.5) * fmadd(conv(i, j, b), t1, tuv));
+  }
+
+  r_du(i, n - 1, b) = end_value(n - 1, du_e, dud_e, d2u_e);
+}
+
 // The exact reduced solve (m_cuda_dist_reduced): one thread per line l of
 // the nl lines, l = i + SZ*b of the (SZ, 1, n_groups) buffers.
 
@@ -243,6 +452,56 @@ extern "C" int x3d2_cuda_der_univ_subs_exact(
     int n_groups) {
   der_univ_subs_exact<<<n_groups, SZ>>>({du, du_n2}, {x_s, 1}, {x_e, 1}, n,
                                         dist_sa, dist_sc, strch);
+  X3D2_LAUNCH_RETURN();
+}
+
+// The fused transport solves. du, dud and d2u share their padded length
+// out_n2 (blocks of one allocator); u and v are the velocity component and
+// the convecting velocity, with their halos. Each operator's coefficient
+// arrays are those of its cuda_tdsops_t, in DistOp order.
+extern "C" int x3d2_cuda_transeq_3fused_dist(
+    real_t *du, real_t *dud, real_t *d2u, int out_n2, real_t *send_du_s,
+    real_t *send_du_e, real_t *send_dud_s, real_t *send_dud_e,
+    real_t *send_d2u_s, real_t *send_d2u_e, const real_t *u, int u_n2,
+    const real_t *u_s, const real_t *u_e, const real_t *v, int v_n2,
+    const real_t *v_s, const real_t *v_e, int n_tds, int n_rhs,
+    const real_t *du_coeffs_s, const real_t *du_coeffs_e,
+    const real_t *du_coeffs, const real_t *du_fw, const real_t *du_bw,
+    const real_t *du_af, const real_t *dud_coeffs_s, const real_t *dud_coeffs_e,
+    const real_t *dud_coeffs, const real_t *dud_fw, const real_t *dud_bw,
+    const real_t *dud_af, const real_t *d2u_coeffs_s,
+    const real_t *d2u_coeffs_e, const real_t *d2u_coeffs, const real_t *d2u_fw,
+    const real_t *d2u_bw, const real_t *d2u_af, int n_groups) {
+  const LineWithHalos lu{{u, u_n2}, {u_s, n_halo}, {u_e, n_halo}, n_rhs};
+  const LineWithHalos lv{{v, v_n2}, {v_s, n_halo}, {v_e, n_halo}, n_rhs};
+  const DistOp o1{du_coeffs_s, du_coeffs_e, du_coeffs, du_fw, du_bw, du_af};
+  const DistOp ouv{dud_coeffs_s, dud_coeffs_e, dud_coeffs,
+                   dud_fw,       dud_bw,       dud_af};
+  const DistOp o2{d2u_coeffs_s, d2u_coeffs_e, d2u_coeffs,
+                  d2u_fw,       d2u_bw,       d2u_af};
+  transeq_3fused_dist<<<n_groups, SZ>>>(
+      {du, out_n2}, {dud, out_n2}, {d2u, out_n2}, {send_du_s, 1},
+      {send_du_e, 1}, {send_dud_s, 1}, {send_dud_e, 1}, {send_d2u_s, 1},
+      {send_d2u_e, 1}, lu, lv, n_tds, o1, ouv, o2);
+  X3D2_LAUNCH_RETURN();
+}
+
+// r_du holds du on entry; r_du, dud and d2u share their padded length
+// out_n2, and conv (the convecting velocity) has conv_n2.
+extern "C" int x3d2_cuda_transeq_3fused_subs(
+    real_t *r_du, const real_t *dud, const real_t *d2u, int out_n2,
+    const real_t *conv, int conv_n2, const real_t *recv_du_s,
+    const real_t *recv_du_e, const real_t *recv_dud_s, const real_t *recv_dud_e,
+    const real_t *recv_d2u_s, const real_t *recv_d2u_e, int n, real_t nu,
+    const real_t *du_sa, const real_t *du_sc, const real_t *du_strch,
+    const real_t *dud_sa, const real_t *dud_sc, const real_t *dud_strch,
+    const real_t *d2u_sa, const real_t *d2u_sc, const real_t *d2u_strch,
+    const real_t *d2u_strch_cor, int n_groups) {
+  transeq_3fused_subs<<<n_groups, SZ>>>(
+      {r_du, out_n2}, {conv, conv_n2}, {dud, out_n2}, {d2u, out_n2},
+      {recv_du_s, 1}, {recv_du_e, 1}, {recv_dud_s, 1}, {recv_dud_e, 1},
+      {recv_d2u_s, 1}, {recv_d2u_e, 1}, n, nu, {du_sa, du_sc, du_strch},
+      {dud_sa, dud_sc, dud_strch}, {d2u_sa, d2u_sc, d2u_strch}, d2u_strch_cor);
   X3D2_LAUNCH_RETURN();
 }
 

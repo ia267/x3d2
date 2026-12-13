@@ -1,7 +1,8 @@
 module m_cuda_ab_distributed
   !! A/B cases for the distributed compact solve (kernels/distributed.cu).
   !!
-  !! The derivative cases use real cuda_tdsops_t operators, as a decomposed
+  !! The derivative and transport cases use real cuda_tdsops_t operators, as
+  !! a decomposed
   !! direction builds them: halo ends on an inner rank, and a physical end
   !! (Dirichlet or Neumann) on the first or last rank, for every operation,
   !! with v2p (n_rhs = n_tds + 1 on a last rank) and p2v, on a randomly
@@ -20,11 +21,15 @@ module m_cuda_ab_distributed
   use m_cuda_kernels_dist, only: x3d2_cuda_der_univ_dist, &
                                  x3d2_cuda_der_univ_subs, &
                                  x3d2_cuda_der_univ_subs_exact, &
+                                 x3d2_cuda_transeq_3fused_dist, &
+                                 x3d2_cuda_transeq_3fused_subs, &
                                  x3d2_cuda_pack_reduced_rows, &
                                  x3d2_cuda_solve_reduced_lines
   use m_legacy_cuda_kernels_dist, only: &
     legacy_dist => der_univ_dist, legacy_subs => der_univ_subs, &
     legacy_subs_exact => der_univ_subs_exact, &
+    legacy_transeq_dist => transeq_3fused_dist, &
+    legacy_transeq_subs => transeq_3fused_subs, &
     legacy_pack => pack_reduced_rows, legacy_solve => solve_reduced_lines
   use m_cuda_ab_util, only: fill_random, compare
 
@@ -68,6 +73,13 @@ contains
                      random_coeffs=.true.)
     end do
 
+    do n = 13, 37, 24
+      call transeq_case(BC_HALO, BC_HALO, n)
+      call transeq_case(BC_DIRICHLET, BC_HALO, n)
+      call transeq_case(BC_HALO, BC_NEUMANN, n)
+      call transeq_case(BC_HALO, BC_HALO, n, random_coeffs=.true.)
+    end do
+
     call reduced_case(1, 0)
     call reduced_case(2, 1)
     call reduced_case(4, 0)
@@ -78,8 +90,8 @@ contains
   subroutine dist_case(operation, scheme, from_to, bc_start, bc_end, n_tds, &
                        random_coeffs)
     !! The first phase, then both second phases from the first phase's
-    !! result. With random_coeffs, every coefficient array of the operator
-    !! is replaced by random values in [-1, 1).
+    !! result. With random_coeffs, every coefficient array of the operator,
+    !! and its stretching, is replaced by random values in [-1, 1).
     character(*), intent(in) :: operation, scheme, from_to
     integer, value :: bc_start, bc_end, n_tds
     logical, optional, intent(in) :: random_coeffs
@@ -182,6 +194,133 @@ contains
                  size(ref_d))
   end subroutine dist_case
 
+  subroutine transeq_case(bc_start, bc_end, n_tds, random_coeffs)
+    !! The fused transport terms of one component: the first phase of the
+    !! d1(u), d1(u*v) and d2(u) solves, then the combining second phase from
+    !! the legacy first phase's result. The operators are those of the
+    !! backend (der1st, der1st_sym, der2nd), d2(u) with a stretch correction.
+    integer, value :: bc_start, bc_end, n_tds
+    logical, optional, intent(in) :: random_coeffs
+
+    real(dp), parameter :: nu = 0.013_dp
+    type(cuda_tdsops_t) :: o1, ouv, o2
+    real(dp), allocatable :: uv(:, :, :, :), out(:, :, :, :), &
+                             halo(:, :, :, :), edge(:, :, :, :), &
+                             stretch(:), correct(:), first(:, :, :, :)
+    real(dp), device, allocatable :: u_d(:, :, :), v_d(:, :, :), &
+                                     u_s(:, :, :), u_e(:, :, :), &
+                                     v_s(:, :, :), v_e(:, :, :)
+    real(dp), device, allocatable :: r1(:, :, :), r2(:, :, :), r3(:, :, :), &
+                                     n1(:, :, :), n2(:, :, :), n3(:, :, :)
+    real(dp), device, allocatable :: rs(:, :, :, :), ns(:, :, :, :), &
+                                     recv(:, :, :, :)
+    real(dp) :: delta
+    integer :: out_n2, u_n2, n_rhs
+    character(64) :: tag
+
+    allocate (stretch(n_tds), correct(n_tds))
+    call fill_random(stretch, n_tds, 600 + n_tds)
+    stretch = 1._dp + 0.5_dp*stretch
+    call fill_random(correct, n_tds, 601 + n_tds)
+    delta = 1._dp/n_tds
+    o1 = cuda_tdsops_t(n_tds, delta, 'first-deriv', 'compact6', bc_start, &
+                       bc_end, stretch=stretch, sym=.false.)
+    ouv = cuda_tdsops_t(n_tds, delta, 'first-deriv', 'compact6', bc_start, &
+                        bc_end, stretch=stretch, sym=.true.)
+    o2 = cuda_tdsops_t(n_tds, delta, 'second-deriv', 'compact6', bc_start, &
+                       bc_end, stretch=stretch, stretch_correct=correct, &
+                       sym=.false.)
+    n_rhs = o1%n_rhs
+    write (tag, '(" bc=", i0, ",", i0, " n_tds=", i0)') bc_start, bc_end, &
+      n_tds
+    if (present(random_coeffs)) then
+      if (random_coeffs) then
+        call randomise(o1, 610 + n_tds)
+        call randomise(ouv, 620 + n_tds)
+        call randomise(o2, 630 + n_tds)
+        tag = ' random'//tag
+      end if
+    end if
+    out_n2 = n_rhs + du_pad
+    u_n2 = n_rhs + u_pad
+
+    allocate (uv(SZ, u_n2, n_groups, 2), out(SZ, out_n2, n_groups, 3))
+    allocate (halo(SZ, n_halo, n_groups, 4), edge(SZ, 1, n_groups, 18))
+    call fill_random(uv, size(uv), 602 + n_tds, specials=.true.)
+    call fill_random(halo, size(halo), 603 + n_tds, specials=.true.)
+    call fill_random(out, size(out), 604 + n_tds)
+    call fill_random(edge, size(edge), 605 + n_tds)
+    allocate (u_d, source=uv(:, :, :, 1)); allocate (v_d, source=uv(:, :, :, 2))
+    allocate (u_s, source=halo(:, :, :, 1))
+    allocate (u_e, source=halo(:, :, :, 2))
+    allocate (v_s, source=halo(:, :, :, 3))
+    allocate (v_e, source=halo(:, :, :, 4))
+    allocate (r1, source=out(:, :, :, 1)); allocate (n1, source=out(:, :, :, 1))
+    allocate (r2, source=out(:, :, :, 2)); allocate (n2, source=out(:, :, :, 2))
+    allocate (r3, source=out(:, :, :, 3)); allocate (n3, source=out(:, :, :, 3))
+    ! The send buffers, then the received values
+    allocate (rs, source=edge(:, :, :, 1:6))
+    allocate (ns, source=edge(:, :, :, 1:6))
+    allocate (recv, source=edge(:, :, :, 7:12))
+
+    call legacy_transeq_dist<<<n_groups, SZ>>>( & !&
+      r1, r2, r3, rs(:, :, :, 1), rs(:, :, :, 2), rs(:, :, :, 3), &
+      rs(:, :, :, 4), rs(:, :, :, 5), rs(:, :, :, 6), u_d, u_s, u_e, v_d, &
+      v_s, v_e, n_tds, n_rhs, &
+      o1%coeffs_s_dev, o1%coeffs_e_dev, o1%coeffs_dev, o1%dist_fw_dev, &
+      o1%dist_bw_dev, o1%dist_af_dev, &
+      ouv%coeffs_s_dev, ouv%coeffs_e_dev, ouv%coeffs_dev, ouv%dist_fw_dev, &
+      ouv%dist_bw_dev, ouv%dist_af_dev, &
+      o2%coeffs_s_dev, o2%coeffs_e_dev, o2%coeffs_dev, o2%dist_fw_dev, &
+      o2%dist_bw_dev, o2%dist_af_dev)
+    call check_cuda(x3d2_cuda_transeq_3fused_dist( &
+                    n1, n2, n3, out_n2, ns(:, :, :, 1), ns(:, :, :, 2), &
+                    ns(:, :, :, 3), ns(:, :, :, 4), ns(:, :, :, 5), &
+                    ns(:, :, :, 6), u_d, u_n2, u_s, u_e, v_d, u_n2, v_s, &
+                    v_e, n_tds, n_rhs, &
+                    o1%coeffs_s_dev, o1%coeffs_e_dev, o1%coeffs_dev, &
+                    o1%dist_fw_dev, o1%dist_bw_dev, o1%dist_af_dev, &
+                    ouv%coeffs_s_dev, ouv%coeffs_e_dev, ouv%coeffs_dev, &
+                    ouv%dist_fw_dev, ouv%dist_bw_dev, ouv%dist_af_dev, &
+                    o2%coeffs_s_dev, o2%coeffs_e_dev, o2%coeffs_dev, &
+                    o2%dist_fw_dev, o2%dist_bw_dev, o2%dist_af_dev, &
+                    n_groups), 'x3d2_cuda_transeq_3fused_dist')
+    call compare('distributed: transeq_dist du'//trim(tag), r1, n1, size(r1))
+    call compare('distributed: transeq_dist dud'//trim(tag), r2, n2, &
+                 size(r2))
+    call compare('distributed: transeq_dist d2u'//trim(tag), r3, n3, &
+                 size(r3))
+    call compare('distributed: transeq_dist sends'//trim(tag), rs, ns, &
+                 size(rs))
+
+    ! The second phase from the legacy first phase
+    allocate (first, mold=out)
+    first(:, :, :, 1) = r1
+    first(:, :, :, 2) = r2
+    first(:, :, :, 3) = r3
+    call legacy_transeq_subs<<<n_groups, SZ>>>( & !&
+      r1, v_d, r2, r3, recv(:, :, :, 1), recv(:, :, :, 2), &
+      recv(:, :, :, 3), recv(:, :, :, 4), recv(:, :, :, 5), &
+      recv(:, :, :, 6), n_tds, nu, &
+      o1%dist_sa_dev, o1%dist_sc_dev, o1%stretch_dev, &
+      ouv%dist_sa_dev, ouv%dist_sc_dev, ouv%stretch_dev, &
+      o2%dist_sa_dev, o2%dist_sc_dev, o2%stretch_dev, &
+      o2%stretch_correct_dev)
+    n1 = first(:, :, :, 1)
+    n2 = first(:, :, :, 2)
+    n3 = first(:, :, :, 3)
+    call check_cuda(x3d2_cuda_transeq_3fused_subs( &
+                    n1, n2, n3, out_n2, v_d, u_n2, recv(:, :, :, 1), &
+                    recv(:, :, :, 2), recv(:, :, :, 3), recv(:, :, :, 4), &
+                    recv(:, :, :, 5), recv(:, :, :, 6), n_tds, nu, &
+                    o1%dist_sa_dev, o1%dist_sc_dev, o1%stretch_dev, &
+                    ouv%dist_sa_dev, ouv%dist_sc_dev, ouv%stretch_dev, &
+                    o2%dist_sa_dev, o2%dist_sc_dev, o2%stretch_dev, &
+                    o2%stretch_correct_dev, n_groups), &
+                    'x3d2_cuda_transeq_3fused_subs')
+    call compare('distributed: transeq_subs'//trim(tag), r1, n1, size(r1))
+  end subroutine transeq_case
+
   subroutine randomise(op, seed)
     !! Replace the operator's device coefficient arrays with random values.
     type(cuda_tdsops_t), intent(inout) :: op
@@ -200,6 +339,11 @@ contains
     call fill_random(c1, size(c1), seed + 5); op%dist_af_dev = c1
     call fill_random(c1, size(c1), seed + 6); op%dist_sa_dev = c1
     call fill_random(c1, size(c1), seed + 7); op%dist_sc_dev = c1
+    deallocate (c1); allocate (c1(size(op%stretch_correct_dev)))
+    call fill_random(c1, size(c1), seed + 8); op%stretch_correct_dev = c1
+    ! The stretching too, so operators sharing a mesh differ
+    deallocate (c1); allocate (c1(size(op%stretch_dev)))
+    call fill_random(c1, size(c1), seed + 9); op%stretch_dev = c1
   end subroutine randomise
 
   subroutine reduced_case(np, me)

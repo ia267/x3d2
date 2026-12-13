@@ -9,8 +9,9 @@ module m_cuda_exec_dist
   use m_cuda_kernels_dist, only: x3d2_cuda_der_univ_dist, &
                                  x3d2_cuda_der_univ_subs, &
                                  x3d2_cuda_der_univ_subs_exact, &
-                                 der_penta_full, der_penta_periodic, &
-                                 transeq_3fused_dist, transeq_3fused_subs
+                                 x3d2_cuda_transeq_3fused_dist, &
+                                 x3d2_cuda_transeq_3fused_subs, &
+                                 der_penta_full, der_penta_periodic
   use m_cuda_sendrecv, only: sendrecv_fields, sendrecv_3fields
   use m_cuda_tdsops, only: cuda_tdsops_t
 
@@ -115,23 +116,24 @@ contains
 
     n_data = SZ*1*blocks%x
 
-    call transeq_3fused_dist<<<blocks, threads>>>( & !&
-      r_du, dud, d2u, &
-      du_send_s, du_send_e, &
-      dud_send_s, dud_send_e, &
-      d2u_send_s, d2u_send_e, &
-      u, u_recv_s, u_recv_e, &
-      v, v_recv_s, v_recv_e, &
-      tdsops_du%n_tds, tdsops_du%n_rhs, &
-      tdsops_du%coeffs_s_dev, tdsops_du%coeffs_e_dev, tdsops_du%coeffs_dev, &
-      tdsops_du%dist_fw_dev, tdsops_du%dist_bw_dev, tdsops_du%dist_af_dev, &
-      tdsops_dud%coeffs_s_dev, tdsops_dud%coeffs_e_dev, &
-      tdsops_dud%coeffs_dev, tdsops_dud%dist_fw_dev, tdsops_dud%dist_bw_dev, &
-      tdsops_dud%dist_af_dev, &
-      tdsops_d2u%coeffs_s_dev, tdsops_d2u%coeffs_e_dev, &
-      tdsops_d2u%coeffs_dev, tdsops_d2u%dist_fw_dev, tdsops_d2u%dist_bw_dev, &
-      tdsops_d2u%dist_af_dev &
-      )
+    ! r_du, dud and d2u are blocks of one allocator: one padded length
+    call check_cuda(x3d2_cuda_transeq_3fused_dist( &
+                    r_du, dud, d2u, size(r_du, 2), &
+                    du_send_s, du_send_e, dud_send_s, dud_send_e, &
+                    d2u_send_s, d2u_send_e, &
+                    u, size(u, 2), u_recv_s, u_recv_e, &
+                    v, size(v, 2), v_recv_s, v_recv_e, &
+                    tdsops_du%n_tds, tdsops_du%n_rhs, &
+                    tdsops_du%coeffs_s_dev, tdsops_du%coeffs_e_dev, &
+                    tdsops_du%coeffs_dev, tdsops_du%dist_fw_dev, &
+                    tdsops_du%dist_bw_dev, tdsops_du%dist_af_dev, &
+                    tdsops_dud%coeffs_s_dev, tdsops_dud%coeffs_e_dev, &
+                    tdsops_dud%coeffs_dev, tdsops_dud%dist_fw_dev, &
+                    tdsops_dud%dist_bw_dev, tdsops_dud%dist_af_dev, &
+                    tdsops_d2u%coeffs_s_dev, tdsops_d2u%coeffs_e_dev, &
+                    tdsops_d2u%coeffs_dev, tdsops_d2u%dist_fw_dev, &
+                    tdsops_d2u%dist_bw_dev, tdsops_d2u%dist_af_dev, &
+                    blocks%x), 'x3d2_cuda_transeq_3fused_dist')
 
     ! halo exchange for 2x2 systems
     call sendrecv_3fields( &
@@ -142,15 +144,16 @@ contains
       n_data, nproc, pprev, pnext &
       )
 
-    call transeq_3fused_subs<<<blocks, threads>>>( & !&
-      r_du, v, dud, d2u, &
-      du_recv_s, du_recv_e, dud_recv_s, dud_recv_e, d2u_recv_s, d2u_recv_e, &
-      tdsops_du%n_tds, nu, &
-      tdsops_du%dist_sa_dev, tdsops_du%dist_sc_dev, tdsops_du%stretch_dev, &
-      tdsops_dud%dist_sa_dev, tdsops_dud%dist_sc_dev, tdsops_dud%stretch_dev, &
-      tdsops_d2u%dist_sa_dev, tdsops_d2u%dist_sc_dev, tdsops_d2u%stretch_dev, &
-      tdsops_d2u%stretch_correct_dev &
-      )
+    call check_cuda(x3d2_cuda_transeq_3fused_subs( &
+                    r_du, dud, d2u, size(r_du, 2), v, size(v, 2), &
+                    du_recv_s, du_recv_e, dud_recv_s, dud_recv_e, &
+                    d2u_recv_s, d2u_recv_e, tdsops_du%n_tds, nu, &
+                    tdsops_du%dist_sa_dev, tdsops_du%dist_sc_dev, &
+                    tdsops_du%stretch_dev, tdsops_dud%dist_sa_dev, &
+                    tdsops_dud%dist_sc_dev, tdsops_dud%stretch_dev, &
+                    tdsops_d2u%dist_sa_dev, tdsops_d2u%dist_sc_dev, &
+                    tdsops_d2u%stretch_dev, tdsops_d2u%stretch_correct_dev, &
+                    blocks%x), 'x3d2_cuda_transeq_3fused_subs')
 
   end subroutine exec_dist_transeq_3fused
 
