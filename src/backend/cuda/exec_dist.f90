@@ -1,5 +1,5 @@
 module m_cuda_exec_dist
-  use cudafor
+  use cudafor, only: dim3
 
   use m_common, only: dp
   use m_cuda_common, only: SZ
