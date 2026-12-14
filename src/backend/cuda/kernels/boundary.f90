@@ -15,7 +15,8 @@ module m_cuda_kernels_boundary
       f, f_n2, c_start, c_end, set_start, set_end, nx, ny, nz, nz_pad) &
       bind(c, name='x3d2_cuda_field_set_y_face')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f(*)
+      !dir$ ignore_tkr (d) f
+      real(dp), intent(inout) :: f(*)
       real(dp), value :: c_start, c_end
       integer(c_int), value :: f_n2, set_start, set_end, nx, ny, nz, nz_pad
     end function x3d2_cuda_field_set_y_face
@@ -24,8 +25,10 @@ module m_cuda_kernels_boundary
       f, f_n2, f_start, f_start_n2, nx, ny, nz) &
       bind(c, name='x3d2_cuda_field_set_y_face_from_field')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f(*)
-      real(dp), device, intent(in) :: f_start(*)
+      !dir$ ignore_tkr (d) f
+      real(dp), intent(inout) :: f(*)
+      !dir$ ignore_tkr (d) f_start
+      real(dp), intent(in) :: f_start(*)
       integer(c_int), value :: f_n2, f_start_n2, nx, ny, nz
     end function x3d2_cuda_field_set_y_face_from_field
 
@@ -33,8 +36,10 @@ module m_cuda_kernels_boundary
       f, f_n2, p_start, p_end, apply_end, nx, ny, nz) &
       bind(c, name='x3d2_cuda_field_set_y_face_from_plane')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f(*)
-      real(dp), device, intent(in) :: p_start(*), p_end(*)
+      !dir$ ignore_tkr (d) f
+      real(dp), intent(inout) :: f(*)
+      !dir$ ignore_tkr (d) p_start, p_end
+      real(dp), intent(in) :: p_start(*), p_end(*)
       integer(c_int), value :: f_n2, apply_end, nx, ny, nz
     end function x3d2_cuda_field_set_y_face_from_plane
 
@@ -42,8 +47,10 @@ module m_cuda_kernels_boundary
       f, f_n2, g, g_n2, set_start, set_end, nx, ny, nz) &
       bind(c, name='x3d2_cuda_field_add_y_face_from_field')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f(*)
-      real(dp), device, intent(in) :: g(*)
+      !dir$ ignore_tkr (d) f
+      real(dp), intent(inout) :: f(*)
+      !dir$ ignore_tkr (d) g
+      real(dp), intent(in) :: g(*)
       integer(c_int), value :: f_n2, g_n2, set_start, set_end, nx, ny, nz
     end function x3d2_cuda_field_add_y_face_from_field
 
@@ -51,7 +58,8 @@ module m_cuda_kernels_boundary
                                                         nx, nz) &
       bind(c, name='x3d2_cuda_field_set_y_plane')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f(*)
+      !dir$ ignore_tkr (d) f
+      real(dp), intent(inout) :: f(*)
       real(dp), value :: c
       integer(c_int), value :: f_n2, plane, nx, nz
     end function x3d2_cuda_field_set_y_plane
@@ -61,8 +69,10 @@ module m_cuda_kernels_boundary
       sample_plane, upper_plane, stress_plane, nx, nz, component) &
       bind(c, name='x3d2_cuda_field_set_abl_wall_stress')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: stress(*)
-      real(dp), device, intent(in) :: u(*), w(*)
+      !dir$ ignore_tkr (d) stress
+      real(dp), intent(inout) :: stress(*)
+      !dir$ ignore_tkr (d) u, w
+      real(dp), intent(in) :: u(*), w(*)
       real(dp), value :: drag_coeff, upper_weight
       integer(c_int), value :: stress_n2, u_n2, w_n2, sample_plane, &
                                upper_plane, stress_plane, nx, nz, component
@@ -72,7 +82,8 @@ module m_cuda_kernels_boundary
       f, f_n2, c_start, c_end, set_start, set_end, nx, ny, nz, nz_pad) &
       bind(c, name='x3d2_cuda_field_set_z_face')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f(*)
+      !dir$ ignore_tkr (d) f
+      real(dp), intent(inout) :: f(*)
       real(dp), value :: c_start, c_end
       integer(c_int), value :: f_n2, set_start, set_end, nx, ny, nz, nz_pad
     end function x3d2_cuda_field_set_z_face
@@ -82,7 +93,8 @@ module m_cuda_kernels_boundary
       flow_rate_diff, nx, ny, nz) &
       bind(c, name='x3d2_cuda_field_set_x_face')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f(*)
+      !dir$ ignore_tkr (d) f
+      real(dp), intent(inout) :: f(*)
       real(dp), value :: c_start, c_end, flow_rate_diff
       integer(c_int), value :: f_n2, dirichlet_start, dirichlet_end, nx, &
                                ny, nz
@@ -93,8 +105,10 @@ module m_cuda_kernels_boundary
       flow_rate_diff, nx, ny, nz) &
       bind(c, name='x3d2_cuda_field_set_x_face_from_field')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f(*)
-      real(dp), device, intent(in) :: f_start(*)
+      !dir$ ignore_tkr (d) f
+      real(dp), intent(inout) :: f(*)
+      !dir$ ignore_tkr (d) f_start
+      real(dp), intent(in) :: f_start(*)
       real(dp), value :: c_end, flow_rate_diff
       integer(c_int), value :: f_n2, f_start_n2, dirichlet_start, &
                                dirichlet_end, nx, ny, nz
@@ -104,8 +118,10 @@ module m_cuda_kernels_boundary
       f, f_n2, p_start, p_end, apply_end, nx, ny, nz) &
       bind(c, name='x3d2_cuda_field_set_x_face_from_plane')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f(*)
-      real(dp), device, intent(in) :: p_start(*), p_end(*)
+      !dir$ ignore_tkr (d) f
+      real(dp), intent(inout) :: f(*)
+      !dir$ ignore_tkr (d) p_start, p_end
+      real(dp), intent(in) :: p_start(*), p_end(*)
       integer(c_int), value :: f_n2, apply_end, nx, ny, nz
     end function x3d2_cuda_field_set_x_face_from_plane
 
@@ -113,7 +129,8 @@ module m_cuda_kernels_boundary
                                                         j_plane, ny, nz) &
       bind(c, name='x3d2_cuda_add_scalar_x_face')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f(*)
+      !dir$ ignore_tkr (d) f
+      real(dp), intent(inout) :: f(*)
       real(dp), value :: c
       integer(c_int), value :: f_n2, j_plane, ny, nz
     end function x3d2_cuda_add_scalar_x_face
@@ -122,8 +139,10 @@ module m_cuda_kernels_boundary
       f, f_n2, g, g_n2, set_start, set_end, nx, ny, nz) &
       bind(c, name='x3d2_cuda_field_add_x_face_from_field')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f(*)
-      real(dp), device, intent(in) :: g(*)
+      !dir$ ignore_tkr (d) f
+      real(dp), intent(inout) :: f(*)
+      !dir$ ignore_tkr (d) g
+      real(dp), intent(in) :: g(*)
       integer(c_int), value :: f_n2, g_n2, set_start, set_end, nx, ny, nz
     end function x3d2_cuda_field_add_x_face_from_field
 
@@ -131,8 +150,10 @@ module m_cuda_kernels_boundary
       band, f, f_n2, j_start, nband, ny, nz) &
       bind(c, name='x3d2_cuda_field_get_x_band')
       import :: c_int, dp
-      real(dp), device, intent(out) :: band(*)
-      real(dp), device, intent(in) :: f(*)
+      !dir$ ignore_tkr (d) band
+      real(dp), intent(out) :: band(*)
+      !dir$ ignore_tkr (d) f
+      real(dp), intent(in) :: f(*)
       integer(c_int), value :: f_n2, j_start, nband, ny, nz
     end function x3d2_cuda_field_get_x_band
 
@@ -140,8 +161,10 @@ module m_cuda_kernels_boundary
       f, f_n2, band, lambda, j_start, nband, ny, nz) &
       bind(c, name='x3d2_cuda_field_blend_x_band')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f(*)
-      real(dp), device, intent(in) :: band(*), lambda(*)
+      !dir$ ignore_tkr (d) f
+      real(dp), intent(inout) :: f(*)
+      !dir$ ignore_tkr (d) band, lambda
+      real(dp), intent(in) :: band(*), lambda(*)
       integer(c_int), value :: f_n2, j_start, nband, ny, nz
     end function x3d2_cuda_field_blend_x_band
   end interface

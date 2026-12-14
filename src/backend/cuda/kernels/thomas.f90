@@ -16,10 +16,13 @@ module m_cuda_kernels_thom
       thom_f, thom_s, thom_w, strch, n_groups) &
       bind(c, name='x3d2_cuda_der_univ_thom')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: du(*)
-      real(dp), device, intent(in) :: u(*), coeffs_s(*), coeffs_e(*), &
-                                      coeffs(*), thom_f(*), thom_s(*), &
-                                      thom_w(*), strch(*)
+      !dir$ ignore_tkr (d) du
+      real(dp), intent(inout) :: du(*)
+      !dir$ ignore_tkr (d) u, coeffs_s, coeffs_e, coeffs, thom_f, thom_s
+      !dir$ ignore_tkr (d) thom_w, strch
+      real(dp), intent(in) :: u(*), coeffs_s(*), coeffs_e(*), &
+                              coeffs(*), thom_f(*), thom_s(*), &
+                              thom_w(*), strch(*)
       integer(c_int), value :: du_n2, u_n2, n_tds, n_rhs, n_groups
     end function x3d2_cuda_der_univ_thom
 
@@ -28,10 +31,12 @@ module m_cuda_kernels_thom
       thom_p, strch, n_groups) &
       bind(c, name='x3d2_cuda_der_univ_thom_per')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: du(*)
-      real(dp), device, intent(in) :: u(*), coeffs(*), thom_f(*), &
-                                      thom_s(*), thom_w(*), thom_p(*), &
-                                      strch(*)
+      !dir$ ignore_tkr (d) du
+      real(dp), intent(inout) :: du(*)
+      !dir$ ignore_tkr (d) u, coeffs, thom_f, thom_s, thom_w, thom_p, strch
+      real(dp), intent(in) :: u(*), coeffs(*), thom_f(*), &
+                              thom_s(*), thom_w(*), thom_p(*), &
+                              strch(*)
       real(dp), value :: alpha
       integer(c_int), value :: du_n2, u_n2, n, n_groups
     end function x3d2_cuda_der_univ_thom_per
