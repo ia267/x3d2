@@ -10,6 +10,10 @@ module m_backend_runtime
 #ifdef CUDA
   use cudafor
   use m_cuda_allocator, only: cuda_allocator_t, cuda_field_t
+  use m_cuda_errors, only: check_cuda
+  use m_cuda_memory, only: gpu_allocate, gpu_deallocate, gpu_upload, &
+                           gpu_download
+  use m_gpu_runtime, only: x3d2_gpu_device_sync
   use m_cuda_backend, only: cuda_backend_t
   use m_cuda_common, only: SZ
   use m_cuda_exec_dist, only: cuda_penta_compact => exec_dist_penta_compact, &
@@ -276,15 +280,17 @@ contains
     real(dp) :: tstart
     integer :: iter
 #ifdef CUDA
-    real(dp), device, allocatable, dimension(:, :, :) :: du_d, u_d, &
+    real(dp), pointer, contiguous, dimension(:, :, :) :: du_d, u_d, &
                                                          u_recv_s_d, u_recv_e_d
     type(dim3) :: blocks, threads
-    integer :: ierr
 
-    allocate (du_d, mold=du)
-    u_d = u
-    u_recv_s_d = u_recv_s
-    u_recv_e_d = u_recv_e
+    call gpu_allocate(du_d, shape(du), 'du_d')
+    call gpu_allocate(u_d, shape(u), 'u_d')
+    call gpu_allocate(u_recv_s_d, shape(u_recv_s), 'u_recv_s_d')
+    call gpu_allocate(u_recv_e_d, shape(u_recv_e), 'u_recv_e_d')
+    call gpu_upload(u_d, u)
+    call gpu_upload(u_recv_s_d, u_recv_s)
+    call gpu_upload(u_recv_e_d, u_recv_e)
     blocks = dim3(size(u, 3), 1, 1)
     threads = dim3(SZ, 1, 1)
 
@@ -293,18 +299,22 @@ contains
       do iter = 1, n_warmup
         call launch(tdsops)
       end do
-      ierr = cudaDeviceSynchronize()
+      call check_cuda(x3d2_gpu_device_sync(), 'penta_solve warm-up')
       tstart = MPI_Wtime()
       do iter = 1, n_iters
         call launch(tdsops)
       end do
-      ierr = cudaDeviceSynchronize()
+      call check_cuda(x3d2_gpu_device_sync(), 'penta_solve timing')
       elapsed = MPI_Wtime() - tstart
     class default
       error stop 'penta_solve: tdsops is not a cuda_tdsops_t'
     end select
 
-    du = du_d
+    call gpu_download(du, du_d)
+    call gpu_deallocate(du_d)
+    call gpu_deallocate(u_d)
+    call gpu_deallocate(u_recv_s_d)
+    call gpu_deallocate(u_recv_e_d)
 #elif defined(OMP_TGT)
     real(dp), pointer, contiguous, dimension(:, :, :) :: du_d, u_d, &
                                                          u_recv_s_d, u_recv_e_d

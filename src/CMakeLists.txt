@@ -84,6 +84,7 @@ if (${ENABLE_BACKEND} STREQUAL "CUDA")
     backend/cuda/kernels/reorder.f90
     backend/cuda/kernels/runtime.cu
     backend/cuda/kernels/runtime.f90
+    backend/cuda/memory.f90
     backend/cuda/kernels/reductions.cu
     backend/cuda/kernels/reductions.f90
     backend/cuda/kernels/sources.cu

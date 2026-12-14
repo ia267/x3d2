@@ -80,6 +80,13 @@ __global__ void stretch_correct_add(Pencil<real_t> d2u, PencilIn<real_t> du,
   }
 }
 
+// Sets n elements to c, one element per thread over a grid-stride loop
+__global__ void fill(real_t *a, long long n, real_t c) {
+  for (long long k = blockIdx.x * (long long)blockDim.x + threadIdx.x; k < n;
+       k += (long long)gridDim.x * blockDim.x)
+    a[k] = c;
+}
+
 }  // namespace
 
 // Launchers, called from Fortran (elementwise.f90). Each takes raw device
@@ -131,5 +138,14 @@ extern "C" int x3d2_cuda_stretch_correct_add(real_t *d2u, int d2u_n2,
                                              const real_t *correct, int n,
                                              int n_groups) {
   stretch_correct_add<<<n_groups, SZ>>>({d2u, d2u_n2}, {du, du_n2}, correct, n);
+  X3D2_LAUNCH_RETURN();
+}
+
+// The whole storage of a field block, padding included
+extern "C" int x3d2_cuda_fill(real_t *a, long long n, real_t c) {
+  if (n <= 0) return (int)cudaSuccess;
+  const int threads = 256;
+  const long long blocks = (n + threads - 1) / threads;
+  fill<<<(int)(blocks < 65535 ? blocks : 65535), threads>>>(a, n, c);
   X3D2_LAUNCH_RETURN();
 }

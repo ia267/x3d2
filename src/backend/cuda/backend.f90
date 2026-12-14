@@ -1,6 +1,6 @@
 module m_cuda_backend
   use iso_c_binding, only: c_ptr
-  use cudafor, only: c_devptr, dim3
+  use cudafor, only: dim3
   use m_mpi, only: MPI_COMM_WORLD, MPI_IN_PLACE, MPI_MAX, MPI_SUM, &
                    MPI_STATUSES_IGNORE, MPI_Allreduce, MPI_Irecv, MPI_Isend, &
                    MPI_Waitall
@@ -78,12 +78,14 @@ module m_cuda_backend
                                     x3d2_cuda_sum_yintox, x3d2_cuda_sum_zintox
   use m_logger, only: abort_run, str
   use m_cuda_errors, only: check_cuda
+  use m_cuda_memory, only: gpu_allocate, gpu_upload, gpu_download
 
   implicit none
 
   type, extends(base_backend_t) :: cuda_backend_t
     !character(len=*), parameter :: name = 'cuda'
-    real(dp), device, allocatable, dimension(:, :, :) :: &
+    !> Halo buffers in device memory (m_cuda_memory)
+    real(dp), pointer, contiguous, dimension(:, :, :) :: &
       u_recv_s_dev, u_recv_e_dev, u_send_s_dev, u_send_e_dev, &
       v_recv_s_dev, v_recv_e_dev, v_send_s_dev, v_send_e_dev, &
       w_recv_s_dev, w_recv_e_dev, w_send_s_dev, w_send_e_dev, &
@@ -203,9 +205,9 @@ module m_cuda_backend
     end subroutine transeq_cuda_thom
 
     module subroutine copy_into_buffers(u_send_s_dev, u_send_e_dev, u_dev, n)
-      real(dp), device, dimension(:, :, :), intent(out) :: u_send_s_dev, &
-                                                           u_send_e_dev
-      real(dp), device, dimension(:, :, :), intent(in) :: u_dev
+      real(dp), dimension(:, :, :), intent(out) :: u_send_s_dev, &
+                                                   u_send_e_dev
+      real(dp), dimension(:, :, :), intent(in) :: u_dev
       integer, intent(in) :: n
     end subroutine copy_into_buffers
 
@@ -491,7 +493,7 @@ contains
     class(allocator_t), target, intent(inout) :: allocator
     type(cuda_backend_t) :: backend
 
-    integer :: n_groups
+    integer :: n_groups, halo_shape(3), edge_shape(3)
 
     ! The C++ kernels are compiled separately from the Fortran: make sure
     ! they agree on the pencil width and the working precision.
@@ -525,32 +527,35 @@ contains
     n_groups = maxval([backend%allocator%get_n_groups(DIR_X), &
                        backend%allocator%get_n_groups(DIR_Y), &
                        backend%allocator%get_n_groups(DIR_Z)])
+    ! The halo buffers, and the edge buffers of one plane
+    halo_shape = [SZ, backend%n_halo, n_groups]
+    edge_shape = [SZ, 1, n_groups]
 
-    allocate (backend%u_send_s_dev(SZ, backend%n_halo, n_groups))
-    allocate (backend%u_send_e_dev(SZ, backend%n_halo, n_groups))
-    allocate (backend%u_recv_s_dev(SZ, backend%n_halo, n_groups))
-    allocate (backend%u_recv_e_dev(SZ, backend%n_halo, n_groups))
-    allocate (backend%v_send_s_dev(SZ, backend%n_halo, n_groups))
-    allocate (backend%v_send_e_dev(SZ, backend%n_halo, n_groups))
-    allocate (backend%v_recv_s_dev(SZ, backend%n_halo, n_groups))
-    allocate (backend%v_recv_e_dev(SZ, backend%n_halo, n_groups))
-    allocate (backend%w_send_s_dev(SZ, backend%n_halo, n_groups))
-    allocate (backend%w_send_e_dev(SZ, backend%n_halo, n_groups))
-    allocate (backend%w_recv_s_dev(SZ, backend%n_halo, n_groups))
-    allocate (backend%w_recv_e_dev(SZ, backend%n_halo, n_groups))
+    call gpu_allocate(backend%u_send_s_dev, halo_shape, 'a halo buffer')
+    call gpu_allocate(backend%u_send_e_dev, halo_shape, 'a halo buffer')
+    call gpu_allocate(backend%u_recv_s_dev, halo_shape, 'a halo buffer')
+    call gpu_allocate(backend%u_recv_e_dev, halo_shape, 'a halo buffer')
+    call gpu_allocate(backend%v_send_s_dev, halo_shape, 'a halo buffer')
+    call gpu_allocate(backend%v_send_e_dev, halo_shape, 'a halo buffer')
+    call gpu_allocate(backend%v_recv_s_dev, halo_shape, 'a halo buffer')
+    call gpu_allocate(backend%v_recv_e_dev, halo_shape, 'a halo buffer')
+    call gpu_allocate(backend%w_send_s_dev, halo_shape, 'a halo buffer')
+    call gpu_allocate(backend%w_send_e_dev, halo_shape, 'a halo buffer')
+    call gpu_allocate(backend%w_recv_s_dev, halo_shape, 'a halo buffer')
+    call gpu_allocate(backend%w_recv_e_dev, halo_shape, 'a halo buffer')
 
-    allocate (backend%du_send_s_dev(SZ, 1, n_groups))
-    allocate (backend%du_send_e_dev(SZ, 1, n_groups))
-    allocate (backend%du_recv_s_dev(SZ, 1, n_groups))
-    allocate (backend%du_recv_e_dev(SZ, 1, n_groups))
-    allocate (backend%dud_send_s_dev(SZ, 1, n_groups))
-    allocate (backend%dud_send_e_dev(SZ, 1, n_groups))
-    allocate (backend%dud_recv_s_dev(SZ, 1, n_groups))
-    allocate (backend%dud_recv_e_dev(SZ, 1, n_groups))
-    allocate (backend%d2u_send_s_dev(SZ, 1, n_groups))
-    allocate (backend%d2u_send_e_dev(SZ, 1, n_groups))
-    allocate (backend%d2u_recv_s_dev(SZ, 1, n_groups))
-    allocate (backend%d2u_recv_e_dev(SZ, 1, n_groups))
+    call gpu_allocate(backend%du_send_s_dev, edge_shape, 'a halo buffer')
+    call gpu_allocate(backend%du_send_e_dev, edge_shape, 'a halo buffer')
+    call gpu_allocate(backend%du_recv_s_dev, edge_shape, 'a halo buffer')
+    call gpu_allocate(backend%du_recv_e_dev, edge_shape, 'a halo buffer')
+    call gpu_allocate(backend%dud_send_s_dev, edge_shape, 'a halo buffer')
+    call gpu_allocate(backend%dud_send_e_dev, edge_shape, 'a halo buffer')
+    call gpu_allocate(backend%dud_recv_s_dev, edge_shape, 'a halo buffer')
+    call gpu_allocate(backend%dud_recv_e_dev, edge_shape, 'a halo buffer')
+    call gpu_allocate(backend%d2u_send_s_dev, edge_shape, 'a halo buffer')
+    call gpu_allocate(backend%d2u_send_e_dev, edge_shape, 'a halo buffer')
+    call gpu_allocate(backend%d2u_recv_s_dev, edge_shape, 'a halo buffer')
+    call gpu_allocate(backend%d2u_recv_e_dev, edge_shape, 'a halo buffer')
 
   end function init
 
@@ -620,8 +625,8 @@ contains
     integer, intent(in) :: dims(3)
     logical, intent(in) :: to_sp
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d, out_dp
-    real(sp), device, pointer, contiguous, dimension(:, :, :) :: out_sp
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d, out_dp
+    real(sp), pointer, contiguous, dimension(:, :, :) :: out_sp
     class(field_t), pointer :: f_c
     integer :: dims_padded(3), ierr
 
@@ -631,9 +636,9 @@ contains
     end if
 
     if (to_sp) then
-      call c_f_pointer(c_devptr(buffer), out_sp, dims)
+      call c_f_pointer(buffer, out_sp, dims)
     else
-      call c_f_pointer(c_devptr(buffer), out_dp, dims)
+      call c_f_pointer(buffer, out_dp, dims)
     end if
 
     f_c => null()
@@ -690,7 +695,10 @@ contains
     class(field_t), intent(inout) :: f
     real(dp), dimension(:, :, :), intent(inout) :: data
 
-    select type (f); type is (cuda_field_t); f%data_d = data; end select
+    select type (f)
+    type is (cuda_field_t)
+      call gpu_upload(f%data_d, data)
+    end select
   end subroutine copy_data_to_f_cuda
 
   subroutine copy_f_to_data_cuda(self, data, f)
@@ -698,7 +706,10 @@ contains
     real(dp), dimension(:, :, :), intent(out) :: data
     class(field_t), intent(in) :: f
 
-    select type (f); type is (cuda_field_t); data = f%data_d; end select
+    select type (f)
+    type is (cuda_field_t)
+      call gpu_download(data, f%data_d)
+    end select
   end subroutine copy_f_to_data_cuda
 
   subroutine init_cuda_poisson_fft(self, mesh, xdirps, ydirps, zdirps, lowmem)
@@ -715,7 +726,7 @@ contains
   end subroutine init_cuda_poisson_fft
 
   subroutine resolve_field_t(u_dev, u)
-    real(dp), device, pointer, dimension(:, :, :), intent(out) :: u_dev
+    real(dp), pointer, dimension(:, :, :), intent(out) :: u_dev
     class(field_t), intent(in) :: u
 
     select type (u)

@@ -45,7 +45,7 @@ contains
     class(field_t), intent(in) :: du
     class(tdsops_t), intent(in) :: tdsops
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: d2u_d, du_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: d2u_d, du_d
 
     call resolve_field_t(d2u_d, d2u)
     call resolve_field_t(du_d, du)
@@ -71,7 +71,7 @@ contains
     class(field_t), intent(in) :: u
     class(tdsops_t), intent(in) :: tdsops
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: du_d, u_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: du_d, u_d
     integer :: n_groups
 
     if (u%dir /= du%dir) then
@@ -121,7 +121,7 @@ contains
     class(tdsops_t), intent(in) :: tdsops
     type(dim3), intent(in) :: blocks, threads
 
-    real(dp), device, pointer, dimension(:, :, :) :: du_dev, u_dev
+    real(dp), pointer, dimension(:, :, :) :: du_dev, u_dev
 
     type(cuda_tdsops_t), pointer :: tdsops_dev
 

@@ -13,6 +13,7 @@ module m_cuda_poisson_fft
 
   use m_cuda_allocator, only: cuda_field_t
   use m_gpu_runtime, only: x3d2_gpu_stream_sync
+  use m_cuda_memory, only: gpu_allocate, gpu_copy, gpu_zero
   use m_cuda_kernels_spectral, only: &
     x3d2_cuda_memcpy3d, x3d2_cuda_memcpy3d_transpose, &
     x3d2_cuda_memcpy3d_transpose_back, x3d2_cuda_transpose_xyz_to_zxy, &
@@ -65,16 +66,17 @@ module m_cuda_poisson_fft
     !> buffer, which the transform works in in place, and the real view is
     !> the padded local slab (2*(n1/2 + 1), n2, n3). On plain cuFFT they are
     !> two buffers, the real one unpadded. create_plans sets them.
-    real(dp), device, pointer, contiguous, &
+    real(dp), pointer, contiguous, &
       dimension(:, :, :) :: r_view => null()
-    complex(dp), device, pointer, contiguous, &
+    complex(dp), pointer, contiguous, &
       dimension(:, :, :) :: c_view => null()
     !> dim2 mirror of the local spectral slab, used by the 010, 100 and 110
     !> cases to reach the paired split partner that lives on another rank.
     !> Only init_dim2_mirror allocates it. The stretched 010 case on multiple
     !> ranks does not allocate it. init_cuda decides the cuFFTMp requirement
     !> from the case and the rank count, not from the allocation status.
-    complex(dp), device, allocatable, dimension(:, :, :) :: c_mirror_dev
+    complex(dp), pointer, contiguous, dimension(:, :, :) :: &
+      c_mirror_dev => null()
     !> Staging copy of the local slab, sent in place of c_view itself.
     !> In the cuFFTMp path c_view points into the descriptor buffer,
     !> which is cufftXtMalloc memory and therefore lives in the NVSHMEM
@@ -83,10 +85,11 @@ module m_cuda_poisson_fft
     !> process_vm_readv on it and the job aborts with EFAULT. Copying into
     !> ordinary device memory first makes the exchange independent of which
     !> transport UCX happens to select.
-    complex(dp), device, allocatable, dimension(:, :, :) :: c_slab_send_dev
+    complex(dp), pointer, contiguous, dimension(:, :, :) :: &
+      c_slab_send_dev => null()
     !> The single dim2 plane that falls outside the mirrored slab
-    complex(dp), device, allocatable, dimension(:, :) :: c_plane_send_dev, &
-                                                         c_plane_recv_dev
+    complex(dp), pointer, contiguous, dimension(:, :) :: &
+      c_plane_send_dev => null(), c_plane_recv_dev => null()
     !> Ranks holding the mirror slab and the extra mirror plane
     integer :: mirror_slab_rank = 0, mirror_plane_rank = 0
     !> All-to-all buffers of the slab redistribution, sized
@@ -633,10 +636,16 @@ contains
                                  - mesh%par%nrank_dir(3), &
                                  mesh%par%nproc_dir(3))
 
-    allocate (self%c_mirror_dev(self%nx_spec, self%ny_spec, self%nz_spec))
-    allocate (self%c_slab_send_dev(self%nx_spec, self%ny_spec, self%nz_spec))
-    allocate (self%c_plane_send_dev(self%nx_spec, self%nz_spec))
-    allocate (self%c_plane_recv_dev(self%nx_spec, self%nz_spec))
+    call gpu_allocate(self%c_mirror_dev, &
+                      [self%nx_spec, self%ny_spec, self%nz_spec], &
+                      'the dim2 mirror slab')
+    call gpu_allocate(self%c_slab_send_dev, &
+                      [self%nx_spec, self%ny_spec, self%nz_spec], &
+                      'the dim2 mirror send slab')
+    call gpu_allocate(self%c_plane_send_dev, [self%nx_spec, self%nz_spec], &
+                      'the dim2 mirror send plane')
+    call gpu_allocate(self%c_plane_recv_dev, [self%nx_spec, self%nz_spec], &
+                      'the dim2 mirror plane')
 
   end subroutine init_dim2_mirror
 
@@ -749,7 +758,7 @@ contains
     class(cuda_poisson_11x_t) :: self
     class(field_t), intent(in) :: f
 
-    real(dp), device, pointer, contiguous :: padded_dev(:, :, :)
+    real(dp), pointer, contiguous :: padded_dev(:, :, :)
 
     select type (f)
     type is (cuda_field_t)
@@ -784,7 +793,7 @@ contains
     class(cuda_poisson_11x_t) :: self
     class(field_t), intent(inout) :: f
 
-    real(dp), device, pointer, contiguous :: padded_dev(:, :, :)
+    real(dp), pointer, contiguous :: padded_dev(:, :, :)
 
     select type (f)
     type is (cuda_field_t)
@@ -795,7 +804,7 @@ contains
                      'Backward C2R FFT (110 Z-transpose case)')
 
     ! ensure untouched padded/halo entries are deterministic
-    padded_dev = 0._dp
+    call gpu_zero(padded_dev)
 
     if (self%use_cufftmp) then
       ! Redistribute the cuFFTMp Y-slab back into the physical Z-slab
@@ -848,8 +857,8 @@ contains
     implicit none
 
     class(cuda_poisson_11x_t) :: self
-    real(dp), device, dimension(:, :, :), intent(in) :: zslab
-    real(dp), device, dimension(:, :, :), intent(inout) :: yslab
+    real(dp), dimension(:, :, :), intent(in) :: zslab
+    real(dp), dimension(:, :, :), intent(inout) :: yslab
 
     integer :: nx, ny_l, nz_l, nproc
 
@@ -882,8 +891,8 @@ contains
     implicit none
 
     class(cuda_poisson_11x_t) :: self
-    real(dp), device, dimension(:, :, :), intent(in) :: yslab
-    real(dp), device, dimension(:, :, :), intent(inout) :: zslab
+    real(dp), dimension(:, :, :), intent(in) :: yslab
+    real(dp), dimension(:, :, :), intent(inout) :: zslab
 
     integer :: nx, ny_l, nz_l, nproc
 
@@ -918,8 +927,8 @@ contains
     implicit none
 
     class(cuda_poisson_010_t) :: self
-    real(dp), device, dimension(:, :, :), intent(in) :: yslab
-    real(dp), device, dimension(:, :, :), intent(inout) :: zslab
+    real(dp), dimension(:, :, :), intent(in) :: yslab
+    real(dp), dimension(:, :, :), intent(inout) :: zslab
 
     integer :: nx, ny_l, nz_l, nproc
 
@@ -951,8 +960,8 @@ contains
     implicit none
 
     class(cuda_poisson_010_t) :: self
-    real(dp), device, dimension(:, :, :), intent(in) :: zslab
-    real(dp), device, dimension(:, :, :), intent(inout) :: yslab
+    real(dp), dimension(:, :, :), intent(in) :: zslab
+    real(dp), dimension(:, :, :), intent(inout) :: yslab
 
     integer :: nx, ny_l, nz_l, nproc
 
@@ -988,7 +997,7 @@ contains
     class(cuda_poisson_100_t) :: self
     class(field_t), intent(in) :: f
 
-    real(dp), device, pointer, contiguous :: padded_dev(:, :, :)
+    real(dp), pointer, contiguous :: padded_dev(:, :, :)
 
     select type (f)
     type is (cuda_field_t)
@@ -1014,7 +1023,7 @@ contains
     class(cuda_poisson_100_t) :: self
     class(field_t), intent(inout) :: f
 
-    real(dp), device, pointer, contiguous :: padded_dev(:, :, :)
+    real(dp), pointer, contiguous :: padded_dev(:, :, :)
 
     select type (f)
     type is (cuda_field_t)
@@ -1025,7 +1034,7 @@ contains
                      'Backward 3D FFT execution (100 case)')
 
     ! ensure untouched padded/halo entries are deterministic
-    if (.not. self%use_cufftmp) padded_dev = 0._dp
+    if (.not. self%use_cufftmp) call gpu_zero(padded_dev)
 
     ! Copy with transpose back: src(ny,nx,nz) -> dst(nx,ny,nz)
     call check_cuda(x3d2_cuda_memcpy3d_transpose_back( &
@@ -1042,7 +1051,7 @@ contains
     class(cuda_poisson_fft_t) :: self
     class(field_t), intent(in) :: f
 
-    real(dp), device, pointer, contiguous :: padded_dev(:, :, :)
+    real(dp), pointer, contiguous :: padded_dev(:, :, :)
 
     select type (f)
     type is (cuda_field_t)
@@ -1065,7 +1074,7 @@ contains
     class(cuda_poisson_fft_t) :: self
     class(field_t), intent(inout) :: f
 
-    real(dp), device, pointer, contiguous :: padded_dev(:, :, :)
+    real(dp), pointer, contiguous :: padded_dev(:, :, :)
 
     select type (f)
     type is (cuda_field_t)
@@ -1076,7 +1085,7 @@ contains
                      'Backward 3D FFT execution')
 
     ! ensure untouched padded/halo entries are deterministic
-    if (.not. self%use_cufftmp) padded_dev = 0._dp
+    if (.not. self%use_cufftmp) call gpu_zero(padded_dev)
 
     call check_cuda(x3d2_cuda_memcpy3d( &
                     padded_dev, size(padded_dev, 1), size(padded_dev, 2), &
@@ -1091,7 +1100,7 @@ contains
 
     class(cuda_poisson_000_t) :: self
 
-    complex(dp), device, dimension(:, :, :), pointer, contiguous :: c_dev
+    complex(dp), dimension(:, :, :), pointer, contiguous :: c_dev
 
     c_dev => self%c_view
 
@@ -1112,7 +1121,7 @@ contains
 
     class(cuda_poisson_100_t) :: self
 
-    complex(dp), device, dimension(:, :, :), pointer, contiguous :: c_dev
+    complex(dp), dimension(:, :, :), pointer, contiguous :: c_dev
 
     c_dev => self%c_view
 
@@ -1161,7 +1170,7 @@ contains
     implicit none
 
     class(cuda_poisson_fft_t) :: self
-    complex(dp), device, dimension(:, :, :), pointer, contiguous, &
+    complex(dp), dimension(:, :, :), pointer, contiguous, &
       intent(inout) :: c_dev
     integer, intent(in) :: n1_glob, n2_glob, n3_glob
     real(dp), device, dimension(:), intent(in) :: a1_dev, b1_dev, a2_dev, &
@@ -1227,7 +1236,7 @@ contains
     implicit none
 
     class(cuda_poisson_fft_t) :: self
-    complex(dp), device, dimension(:, :, :), intent(in) :: c_dev
+    complex(dp), dimension(:, :, :), pointer, contiguous, intent(in) :: c_dev
 
     integer :: n_slab, n_plane, mpi_cplx, nrank, ierr_mpi
     integer :: tag_slab = 2345, tag_plane = 2346
@@ -1244,7 +1253,7 @@ contains
     ! the comment on c_slab_send_dev. Done ahead of the synchronisation below
     ! so that one sync covers the packing kernel and this copy together.
     if (self%mirror_slab_rank /= nrank) then
-      self%c_slab_send_dev = c_dev
+      call gpu_copy(self%c_slab_send_dev, c_dev)
     end if
 
     if (is_sp) then
@@ -1266,7 +1275,7 @@ contains
     ! It is still copied out rather than read in place, so that the pairing
     ! kernels always see pre-update values.
     if (self%mirror_slab_rank == nrank) then
-      self%c_mirror_dev = c_dev
+      call gpu_copy(self%c_mirror_dev, c_dev)
     else
 #ifdef MPI
       call MPI_Sendrecv(self%c_slab_send_dev, n_slab, mpi_cplx, &
@@ -1282,7 +1291,7 @@ contains
     end if
 
     if (self%mirror_plane_rank == nrank) then
-      self%c_plane_recv_dev = self%c_plane_send_dev
+      call gpu_copy(self%c_plane_recv_dev, self%c_plane_send_dev)
     else
 #ifdef MPI
       call MPI_Sendrecv(self%c_plane_send_dev, n_plane, mpi_cplx, &
@@ -1304,8 +1313,8 @@ contains
 
     class(cuda_poisson_010_t) :: self
 
-    complex(dp), device, dimension(:, :, :), pointer, contiguous :: c_dev
-    real(dp), device, dimension(:, :, :), pointer :: r_yslab, r_zslab
+    complex(dp), dimension(:, :, :), pointer, contiguous :: c_dev
+    real(dp), dimension(:, :, :), pointer :: r_yslab, r_zslab
     integer :: off, inc
     integer :: ny_solve, y_st_solve, z_off, nz_l, n_k
 
@@ -1451,7 +1460,7 @@ contains
 
     class(cuda_poisson_11x_t) :: self
 
-    complex(dp), device, dimension(:, :, :), pointer, contiguous :: c_dev
+    complex(dp), dimension(:, :, :), pointer, contiguous :: c_dev
     integer :: nz_h, n1, n2
 
     c_dev => self%c_view
@@ -1545,8 +1554,8 @@ contains
     class(field_t), intent(inout) :: f_out
     class(field_t), intent(in) :: f_in
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
-                                                                 f_in_dev
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
+                                                         f_in_dev
 
     select type (f_out)
     type is (cuda_field_t)
@@ -1558,7 +1567,7 @@ contains
     end select
 
     ! cuFFT path can consume stale padded/halo entries.
-    if (.not. self%use_cufftmp) f_out_dev = 0._dp
+    if (.not. self%use_cufftmp) call gpu_zero(f_out_dev)
 
     call check_cuda(x3d2_cuda_enforce_periodicity_x( &
                     f_out_dev, f_in_dev, size(f_out_dev, 1), &
@@ -1574,8 +1583,8 @@ contains
     class(field_t), intent(inout) :: f_out
     class(field_t), intent(in) :: f_in
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
-                                                                 f_in_dev
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
+                                                         f_in_dev
 
     select type (f_out)
     type is (cuda_field_t)
@@ -1587,7 +1596,7 @@ contains
     end select
 
     ! cuFFT path can consume stale padded/halo entries.
-    if (.not. self%use_cufftmp) f_out_dev = 0._dp
+    if (.not. self%use_cufftmp) call gpu_zero(f_out_dev)
 
     call check_cuda(x3d2_cuda_undo_periodicity_x( &
                     f_out_dev, f_in_dev, size(f_out_dev, 1), &
@@ -1603,8 +1612,8 @@ contains
     class(field_t), intent(inout) :: f_out
     class(field_t), intent(in) :: f_in
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
-                                                                 f_in_dev
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
+                                                         f_in_dev
 
     select type (f_out)
     type is (cuda_field_t)
@@ -1616,7 +1625,7 @@ contains
     end select
 
     ! cuFFT path can consume stale padded/halo entries.
-    if (.not. self%use_cufftmp) f_out_dev = 0._dp
+    if (.not. self%use_cufftmp) call gpu_zero(f_out_dev)
 
     call check_cuda(x3d2_cuda_enforce_periodicity_y( &
                     f_out_dev, f_in_dev, size(f_out_dev, 1), &
@@ -1632,8 +1641,8 @@ contains
     class(field_t), intent(inout) :: f_out
     class(field_t), intent(in) :: f_in
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
-                                                                 f_in_dev
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
+                                                         f_in_dev
 
     select type (f_out)
     type is (cuda_field_t)
@@ -1645,7 +1654,7 @@ contains
     end select
 
     ! cuFFT path can consume stale padded/halo entries.
-    if (.not. self%use_cufftmp) f_out_dev = 0._dp
+    if (.not. self%use_cufftmp) call gpu_zero(f_out_dev)
 
     call check_cuda(x3d2_cuda_undo_periodicity_y( &
                     f_out_dev, f_in_dev, size(f_out_dev, 1), &
@@ -1661,8 +1670,8 @@ contains
     class(field_t), intent(inout) :: f_out
     class(field_t), intent(in) :: f_in
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
-                                                                 f_in_dev
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
+                                                         f_in_dev
 
     select type (f_out)
     type is (cuda_field_t)
@@ -1673,7 +1682,7 @@ contains
       f_in_dev => f_in%data_d
     end select
 
-    f_out_dev = 0._dp
+    call gpu_zero(f_out_dev)
 
     call check_cuda(x3d2_cuda_enforce_periodicity_xy( &
                     f_out_dev, f_in_dev, size(f_out_dev, 1), &
@@ -1689,8 +1698,8 @@ contains
     class(field_t), intent(inout) :: f_out
     class(field_t), intent(in) :: f_in
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
-                                                                 f_in_dev
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_out_dev, &
+                                                         f_in_dev
 
     select type (f_out)
     type is (cuda_field_t)
@@ -1701,7 +1710,7 @@ contains
       f_in_dev => f_in%data_d
     end select
 
-    f_out_dev = 0._dp
+    call gpu_zero(f_out_dev)
 
     call check_cuda(x3d2_cuda_undo_periodicity_xy( &
                     f_out_dev, f_in_dev, size(f_out_dev, 1), &

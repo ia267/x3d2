@@ -12,7 +12,7 @@ contains
     real(dp), intent(out) :: sums(:, :)
     class(field_t), intent(in) :: g, label, a, b, c
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: &
+    real(dp), pointer, contiguous, dimension(:, :, :) :: &
       g_d, label_d, a_d, b_d, c_d
     real(dp), device, allocatable :: sums_d(:, :)
     integer :: dims(3), dims_padded(3)
@@ -48,7 +48,7 @@ contains
     class(field_t), intent(in) :: g, label
     class(field_t), intent(inout) :: a, b, c
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: &
+    real(dp), pointer, contiguous, dimension(:, :, :) :: &
       g_d, label_d, a_d, b_d, c_d
     real(dp), device, allocatable :: coeffs_d(:, :)
     integer :: dims(3), dims_padded(3)
@@ -81,7 +81,7 @@ contains
     real(dp), intent(in) :: points(:, :)
     class(field_t), intent(in) :: a, b, c
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: a_d, b_d, c_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: a_d, b_d, c_d
     real(dp), device, allocatable :: vals_d(:, :), points_d(:, :)
     integer :: dims(3), gdims(3), offset(3), dims_padded(3), n
     real(dp) :: d(3)
@@ -124,7 +124,7 @@ contains
     real(dp), intent(in) :: points(:, :), coeffs(:, :)
     real(dp), intent(in) :: eps, r_cut
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: a_d, b_d, c_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: a_d, b_d, c_d
     real(dp), device, allocatable :: src_d(:, :)
     integer, device, allocatable :: box_d(:, :)
     integer :: box(6, size(points, 2)), offset(3), dims_padded(3), n, nz_box

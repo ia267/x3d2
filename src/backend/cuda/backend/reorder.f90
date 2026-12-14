@@ -12,8 +12,8 @@ contains
     class(field_t), intent(in) :: u_i
     integer, intent(in) :: direction
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: u_o_d, &
-                                                                 u_i_d, u_t_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: u_o_d, &
+                                                         u_i_d, u_t_d
     class(field_t), pointer :: u_temp
     integer :: nx_p, ny_p, nz_p
     integer, dimension(3) :: dims_padded
@@ -112,7 +112,7 @@ contains
     class(field_t), intent(inout) :: u
     class(field_t), intent(in) :: u_y
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: u_d, u_y_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: u_d, u_y_d
     integer, dimension(3) :: dims_padded
 
     call resolve_field_t(u_d, u)
@@ -134,7 +134,7 @@ contains
     class(field_t), intent(inout) :: u
     class(field_t), intent(in) :: u_z
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: u_d, u_z_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: u_d, u_z_d
     integer, dimension(3) :: dims_padded
 
     call resolve_field_t(u_d, u)
