@@ -15,8 +15,10 @@ module m_cuda_kernels_spectral
       bind(c, name='x3d2_cuda_memcpy3d')
       !! dst(1:nx, 1:ny, 1:nz) = src(1:nx, 1:ny, 1:nz)
       import :: c_int, dp
-      real(dp), device, intent(inout) :: dst(*)
-      real(dp), device, intent(in) :: src(*)
+      !dir$ ignore_tkr (d) dst
+      real(dp), intent(inout) :: dst(*)
+      !dir$ ignore_tkr (d) src
+      real(dp), intent(in) :: src(*)
       integer(c_int), value :: dst_n1, dst_n2, src_n1, src_n2, nx, ny, nz
     end function x3d2_cuda_memcpy3d
 
@@ -25,8 +27,10 @@ module m_cuda_kernels_spectral
       bind(c, name='x3d2_cuda_memcpy3d_transpose')
       !! dst(j, i, k) = src(i, j, k) over (nx, ny, nz)
       import :: c_int, dp
-      real(dp), device, intent(inout) :: dst(*)
-      real(dp), device, intent(in) :: src(*)
+      !dir$ ignore_tkr (d) dst
+      real(dp), intent(inout) :: dst(*)
+      !dir$ ignore_tkr (d) src
+      real(dp), intent(in) :: src(*)
       integer(c_int), value :: dst_n1, dst_n2, src_n1, src_n2, nx, ny, nz
     end function x3d2_cuda_memcpy3d_transpose
 
@@ -35,8 +39,10 @@ module m_cuda_kernels_spectral
       bind(c, name='x3d2_cuda_memcpy3d_transpose_back')
       !! dst(i, j, k) = src(j, i, k) over (nx, ny, nz)
       import :: c_int, dp
-      real(dp), device, intent(inout) :: dst(*)
-      real(dp), device, intent(in) :: src(*)
+      !dir$ ignore_tkr (d) dst
+      real(dp), intent(inout) :: dst(*)
+      !dir$ ignore_tkr (d) src
+      real(dp), intent(in) :: src(*)
       integer(c_int), value :: dst_n1, dst_n2, src_n1, src_n2, nx, ny, nz
     end function x3d2_cuda_memcpy3d_transpose_back
 
@@ -45,8 +51,10 @@ module m_cuda_kernels_spectral
       bind(c, name='x3d2_cuda_transpose_xyz_to_zxy')
       !! dst(k, i, j) = src(i, j, k), k folded with fold_z (111)
       import :: c_int, dp
-      real(dp), device, intent(inout) :: dst(*)
-      real(dp), device, intent(in) :: src(*)
+      !dir$ ignore_tkr (d) dst
+      real(dp), intent(inout) :: dst(*)
+      !dir$ ignore_tkr (d) src
+      real(dp), intent(in) :: src(*)
       integer(c_int), value :: dst_n1, dst_n2, src_n1, src_n2, nx, ny, nz, &
                                fold_z
     end function x3d2_cuda_transpose_xyz_to_zxy
@@ -56,8 +64,10 @@ module m_cuda_kernels_spectral
       bind(c, name='x3d2_cuda_transpose_zxy_to_xyz')
       !! The inverse of x3d2_cuda_transpose_xyz_to_zxy
       import :: c_int, dp
-      real(dp), device, intent(inout) :: dst(*)
-      real(dp), device, intent(in) :: src(*)
+      !dir$ ignore_tkr (d) dst
+      real(dp), intent(inout) :: dst(*)
+      !dir$ ignore_tkr (d) src
+      real(dp), intent(in) :: src(*)
       integer(c_int), value :: dst_n1, dst_n2, src_n1, src_n2, nx, ny, nz, &
                                fold_z
     end function x3d2_cuda_transpose_zxy_to_xyz
@@ -67,8 +77,10 @@ module m_cuda_kernels_spectral
       nproc) bind(c, name='x3d2_cuda_pack_zslab_to_alltoall')
       !! sendbuf(k, i, j, s) = src(i, (s-1)*ny_l + j, k)
       import :: c_int, dp
-      real(dp), device, intent(inout) :: sendbuf(*)
-      real(dp), device, intent(in) :: src(*)
+      !dir$ ignore_tkr (d) sendbuf
+      real(dp), intent(inout) :: sendbuf(*)
+      !dir$ ignore_tkr (d) src
+      real(dp), intent(in) :: src(*)
       integer(c_int), value :: buf_n1, buf_n2, buf_n3, src_n1, src_n2, nx, &
                                ny_l, nz_l, nproc
     end function x3d2_cuda_pack_zslab_to_alltoall
@@ -78,8 +90,10 @@ module m_cuda_kernels_spectral
       nproc) bind(c, name='x3d2_cuda_unpack_alltoall_to_zslab')
       !! The inverse of x3d2_cuda_pack_zslab_to_alltoall
       import :: c_int, dp
-      real(dp), device, intent(inout) :: dst(*)
-      real(dp), device, intent(in) :: recvbuf(*)
+      !dir$ ignore_tkr (d) dst
+      real(dp), intent(inout) :: dst(*)
+      !dir$ ignore_tkr (d) recvbuf
+      real(dp), intent(in) :: recvbuf(*)
       integer(c_int), value :: dst_n1, dst_n2, buf_n1, buf_n2, buf_n3, nx, &
                                ny_l, nz_l, nproc
     end function x3d2_cuda_unpack_alltoall_to_zslab
@@ -90,8 +104,10 @@ module m_cuda_kernels_spectral
       !! dst((s-1)*nz_l + k, i, j) = recvbuf(k, i, j, s), z folded with
       !! fold_z (111)
       import :: c_int, dp
-      real(dp), device, intent(inout) :: dst(*)
-      real(dp), device, intent(in) :: recvbuf(*)
+      !dir$ ignore_tkr (d) dst
+      real(dp), intent(inout) :: dst(*)
+      !dir$ ignore_tkr (d) recvbuf
+      real(dp), intent(in) :: recvbuf(*)
       integer(c_int), value :: dst_n1, dst_n2, buf_n1, buf_n2, buf_n3, nx, &
                                ny_l, nz_l, nproc, fold_z
     end function x3d2_cuda_unpack_110_yslab
@@ -101,8 +117,10 @@ module m_cuda_kernels_spectral
       nproc, fold_z) bind(c, name='x3d2_cuda_pack_110_yslab')
       !! The inverse of x3d2_cuda_unpack_110_yslab
       import :: c_int, dp
-      real(dp), device, intent(inout) :: sendbuf(*)
-      real(dp), device, intent(in) :: src(*)
+      !dir$ ignore_tkr (d) sendbuf
+      real(dp), intent(inout) :: sendbuf(*)
+      !dir$ ignore_tkr (d) src
+      real(dp), intent(in) :: src(*)
       integer(c_int), value :: buf_n1, buf_n2, buf_n3, src_n1, src_n2, nx, &
                                ny_l, nz_l, nproc, fold_z
     end function x3d2_cuda_pack_110_yslab
@@ -112,8 +130,10 @@ module m_cuda_kernels_spectral
       nproc) bind(c, name='x3d2_cuda_pack_010_yslab')
       !! sendbuf(k, i, j, s) = src(i, j, (s-1)*nz_l + k)
       import :: c_int, dp
-      real(dp), device, intent(inout) :: sendbuf(*)
-      real(dp), device, intent(in) :: src(*)
+      !dir$ ignore_tkr (d) sendbuf
+      real(dp), intent(inout) :: sendbuf(*)
+      !dir$ ignore_tkr (d) src
+      real(dp), intent(in) :: src(*)
       integer(c_int), value :: buf_n1, buf_n2, buf_n3, src_n1, src_n2, nx, &
                                ny_l, nz_l, nproc
     end function x3d2_cuda_pack_010_yslab
@@ -123,8 +143,10 @@ module m_cuda_kernels_spectral
       nproc) bind(c, name='x3d2_cuda_unpack_010_yslab')
       !! The inverse of x3d2_cuda_pack_010_yslab
       import :: c_int, dp
-      real(dp), device, intent(inout) :: dst(*)
-      real(dp), device, intent(in) :: recvbuf(*)
+      !dir$ ignore_tkr (d) dst
+      real(dp), intent(inout) :: dst(*)
+      !dir$ ignore_tkr (d) recvbuf
+      real(dp), intent(in) :: recvbuf(*)
       integer(c_int), value :: dst_n1, dst_n2, buf_n1, buf_n2, buf_n3, nx, &
                                ny_l, nz_l, nproc
     end function x3d2_cuda_unpack_010_yslab
@@ -135,8 +157,10 @@ module m_cuda_kernels_spectral
       !! Folds x lines of nx points (gathering); f_out and f_in are
       !! (n1, n2, *)
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f_out(*)
-      real(dp), device, intent(in) :: f_in(*)
+      !dir$ ignore_tkr (d) f_out
+      real(dp), intent(inout) :: f_out(*)
+      !dir$ ignore_tkr (d) f_in
+      real(dp), intent(in) :: f_in(*)
       integer(c_int), value :: n1, n2, nx, ny, nz
     end function x3d2_cuda_enforce_periodicity_x
 
@@ -144,8 +168,10 @@ module m_cuda_kernels_spectral
       f_out, f_in, n1, n2, nx, ny, nz) &
       bind(c, name='x3d2_cuda_undo_periodicity_x')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f_out(*)
-      real(dp), device, intent(in) :: f_in(*)
+      !dir$ ignore_tkr (d) f_out
+      real(dp), intent(inout) :: f_out(*)
+      !dir$ ignore_tkr (d) f_in
+      real(dp), intent(in) :: f_in(*)
       integer(c_int), value :: n1, n2, nx, ny, nz
     end function x3d2_cuda_undo_periodicity_x
 
@@ -153,8 +179,10 @@ module m_cuda_kernels_spectral
       f_out, f_in, n1, n2, nx, ny, nz) &
       bind(c, name='x3d2_cuda_enforce_periodicity_y')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f_out(*)
-      real(dp), device, intent(in) :: f_in(*)
+      !dir$ ignore_tkr (d) f_out
+      real(dp), intent(inout) :: f_out(*)
+      !dir$ ignore_tkr (d) f_in
+      real(dp), intent(in) :: f_in(*)
       integer(c_int), value :: n1, n2, nx, ny, nz
     end function x3d2_cuda_enforce_periodicity_y
 
@@ -162,8 +190,10 @@ module m_cuda_kernels_spectral
       f_out, f_in, n1, n2, nx, ny, nz) &
       bind(c, name='x3d2_cuda_undo_periodicity_y')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f_out(*)
-      real(dp), device, intent(in) :: f_in(*)
+      !dir$ ignore_tkr (d) f_out
+      real(dp), intent(inout) :: f_out(*)
+      !dir$ ignore_tkr (d) f_in
+      real(dp), intent(in) :: f_in(*)
       integer(c_int), value :: n1, n2, nx, ny, nz
     end function x3d2_cuda_undo_periodicity_y
 
@@ -171,8 +201,10 @@ module m_cuda_kernels_spectral
       f_out, f_in, n1, n2, nx, ny, nz) &
       bind(c, name='x3d2_cuda_enforce_periodicity_xy')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f_out(*)
-      real(dp), device, intent(in) :: f_in(*)
+      !dir$ ignore_tkr (d) f_out
+      real(dp), intent(inout) :: f_out(*)
+      !dir$ ignore_tkr (d) f_in
+      real(dp), intent(in) :: f_in(*)
       integer(c_int), value :: n1, n2, nx, ny, nz
     end function x3d2_cuda_enforce_periodicity_xy
 
@@ -180,8 +212,10 @@ module m_cuda_kernels_spectral
       f_out, f_in, n1, n2, nx, ny, nz) &
       bind(c, name='x3d2_cuda_undo_periodicity_xy')
       import :: c_int, dp
-      real(dp), device, intent(inout) :: f_out(*)
-      real(dp), device, intent(in) :: f_in(*)
+      !dir$ ignore_tkr (d) f_out
+      real(dp), intent(inout) :: f_out(*)
+      !dir$ ignore_tkr (d) f_in
+      real(dp), intent(in) :: f_in(*)
       integer(c_int), value :: n1, n2, nx, ny, nz
     end function x3d2_cuda_undo_periodicity_xy
 
@@ -190,8 +224,10 @@ module m_cuda_kernels_spectral
       bind(c, name='x3d2_cuda_pack_spectral_plane')
       !! plane(i, k) = div_u(i, 1, k)
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: plane(*)
-      complex(dp), device, intent(in) :: div_u(*)
+      !dir$ ignore_tkr (d) plane
+      complex(dp), intent(inout) :: plane(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(in) :: div_u(*)
       integer(c_int), value :: plane_n1, div_n1, div_n2, nx_spec, nz_spec
     end function x3d2_cuda_pack_spectral_plane
 
@@ -204,10 +240,13 @@ module m_cuda_kernels_spectral
       y_sp_st, nx, ny, nz, ax, bx, ay, by, az, bz) &
       bind(c, name='x3d2_cuda_process_spectral_000')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      complex(dp), device, intent(in) :: waves(*)
-      real(dp), device, intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
-                                      bz(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) waves
+      complex(dp), intent(in) :: waves(*)
+      !dir$ ignore_tkr (d) ax, bx, ay, by, az, bz
+      real(dp), intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
+                              bz(*)
       integer(c_int), value :: du_n1, du_n2, w_n1, w_n2, nx_spec, ny_spec, &
                                n_k, y_sp_st, nx, ny, nz
     end function x3d2_cuda_process_spectral_000
@@ -217,10 +256,13 @@ module m_cuda_kernels_spectral
       y_sp_st, nx, ny, nz, ax, bx, ay, by, az, bz) &
       bind(c, name='x3d2_cuda_process_spectral_010')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      complex(dp), device, intent(in) :: waves(*)
-      real(dp), device, intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
-                                      bz(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) waves
+      complex(dp), intent(in) :: waves(*)
+      !dir$ ignore_tkr (d) ax, bx, ay, by, az, bz
+      real(dp), intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
+                              bz(*)
       integer(c_int), value :: du_n1, du_n2, w_n1, w_n2, nx_spec, ny_spec, &
                                n_k, y_sp_st, nx, ny, nz
     end function x3d2_cuda_process_spectral_010
@@ -230,9 +272,11 @@ module m_cuda_kernels_spectral
       nz, ax, bx, ay, by, az, bz) &
       bind(c, name='x3d2_cuda_process_spectral_010_fw')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      real(dp), device, intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
-                                      bz(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) ax, bx, ay, by, az, bz
+      real(dp), intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
+                              bz(*)
       integer(c_int), value :: du_n1, du_n2, nx_spec, ny_spec, n_k, &
                                y_sp_st, z_off, nx, ny, nz
     end function x3d2_cuda_process_spectral_010_fw
@@ -242,9 +286,11 @@ module m_cuda_kernels_spectral
       ax, bx, ay, by, az, bz) &
       bind(c, name='x3d2_cuda_process_spectral_010_bw')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      real(dp), device, intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
-                                      bz(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) ax, bx, ay, by, az, bz
+      real(dp), intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
+                              bz(*)
       integer(c_int), value :: du_n1, du_n2, nx_spec, ny_spec, n_k, &
                                y_sp_st, z_off, nx, nz
     end function x3d2_cuda_process_spectral_010_bw
@@ -256,8 +302,10 @@ module m_cuda_kernels_spectral
       !! a_re and a_im are (a_n1, a_n2, a_n3, 5), rewritten in place; point
       !! j (0-based) of the n-point system is y index inc*j + off.
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      real(dp), device, intent(inout) :: a_re(*), a_im(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) a_re, a_im
+      real(dp), intent(inout) :: a_re(*), a_im(*)
       integer(c_int), value :: du_n1, du_n2, a_n1, a_n2, a_n3, off, inc, &
                                nx_spec, n, n_k, z_off, nx, nz
     end function x3d2_cuda_process_spectral_010_poisson
@@ -266,8 +314,10 @@ module m_cuda_kernels_spectral
       div_u, du_n1, du_n2, nx_spec, ny_spec, n_k, nx, ny, nz, ax, bx, az, &
       bz) bind(c, name='x3d2_cuda_process_spectral_fw')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      real(dp), device, intent(in) :: ax(*), bx(*), az(*), bz(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) ax, bx, az, bz
+      real(dp), intent(in) :: ax(*), bx(*), az(*), bz(*)
       integer(c_int), value :: du_n1, du_n2, nx_spec, ny_spec, n_k, nx, ny, &
                                nz
     end function x3d2_cuda_process_spectral_fw
@@ -277,9 +327,12 @@ module m_cuda_kernels_spectral
       w_n1, w_n2, nx_spec, ny_spec, n_k, y_sp_st, nx, nz, ay, by) &
       bind(c, name='x3d2_cuda_process_spectral_pair_fw')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      complex(dp), device, intent(in) :: mirror(*), mirror_plane(*), waves(*)
-      real(dp), device, intent(in) :: ay(*), by(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) mirror, mirror_plane, waves
+      complex(dp), intent(in) :: mirror(*), mirror_plane(*), waves(*)
+      !dir$ ignore_tkr (d) ay, by
+      real(dp), intent(in) :: ay(*), by(*)
       integer(c_int), value :: du_n1, du_n2, m_n1, m_n2, p_n1, w_n1, w_n2, &
                                nx_spec, ny_spec, n_k, y_sp_st, nx, nz
     end function x3d2_cuda_process_spectral_pair_fw
@@ -289,10 +342,13 @@ module m_cuda_kernels_spectral
       nx_spec, ny_spec, n_k, y_sp_st, nx, nz, ax, bx, ay, by, az, bz) &
       bind(c, name='x3d2_cuda_process_spectral_pair_bw')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      complex(dp), device, intent(in) :: mirror(*), mirror_plane(*)
-      real(dp), device, intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
-                                      bz(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) mirror, mirror_plane
+      complex(dp), intent(in) :: mirror(*), mirror_plane(*)
+      !dir$ ignore_tkr (d) ax, bx, ay, by, az, bz
+      real(dp), intent(in) :: ax(*), bx(*), ay(*), by(*), az(*), &
+                              bz(*)
       integer(c_int), value :: du_n1, du_n2, m_n1, m_n2, p_n1, nx_spec, &
                                ny_spec, n_k, y_sp_st, nx, nz
     end function x3d2_cuda_process_spectral_pair_bw
@@ -302,8 +358,10 @@ module m_cuda_kernels_spectral
       bind(c, name='x3d2_cuda_process_spectral_110_norm_z')
       !! 110 case, div_u is (nz_h, nx, ny) with nz_h = nz/2 + 1
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      real(dp), device, intent(in) :: az(*), bz(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) az, bz
+      real(dp), intent(in) :: az(*), bz(*)
       integer(c_int), value :: du_n1, du_n2, nz_h, nx, ny, nz, nx_glob, &
                                ny_glob
     end function x3d2_cuda_process_spectral_110_norm_z
@@ -312,8 +370,10 @@ module m_cuda_kernels_spectral
       div_u, du_n1, du_n2, nz_h, nx, ny, x_sp_st, ax, bx) &
       bind(c, name='x3d2_cuda_process_spectral_110_x_pair_fw')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      real(dp), device, intent(in) :: ax(*), bx(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) ax, bx
+      real(dp), intent(in) :: ax(*), bx(*)
       integer(c_int), value :: du_n1, du_n2, nz_h, nx, ny, x_sp_st
     end function x3d2_cuda_process_spectral_110_x_pair_fw
 
@@ -321,8 +381,10 @@ module m_cuda_kernels_spectral
       div_u, du_n1, du_n2, nz_h, nx, ny, x_sp_st, ax, bx) &
       bind(c, name='x3d2_cuda_process_spectral_110_x_pair_bw')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      real(dp), device, intent(in) :: ax(*), bx(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) ax, bx
+      real(dp), intent(in) :: ax(*), bx(*)
       integer(c_int), value :: du_n1, du_n2, nz_h, nx, ny, x_sp_st
     end function x3d2_cuda_process_spectral_110_x_pair_bw
 
@@ -330,8 +392,10 @@ module m_cuda_kernels_spectral
       div_u, du_n1, du_n2, nz_h, nx, ny, y_sp_st, ay, by) &
       bind(c, name='x3d2_cuda_process_spectral_110_y_pair_fw')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      real(dp), device, intent(in) :: ay(*), by(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) ay, by
+      real(dp), intent(in) :: ay(*), by(*)
       integer(c_int), value :: du_n1, du_n2, nz_h, nx, ny, y_sp_st
     end function x3d2_cuda_process_spectral_110_y_pair_fw
 
@@ -339,8 +403,10 @@ module m_cuda_kernels_spectral
       div_u, du_n1, du_n2, nz_h, nx, ny, y_sp_st, ay, by) &
       bind(c, name='x3d2_cuda_process_spectral_110_y_pair_bw')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      real(dp), device, intent(in) :: ay(*), by(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) ay, by
+      real(dp), intent(in) :: ay(*), by(*)
       integer(c_int), value :: du_n1, du_n2, nz_h, nx, ny, y_sp_st
     end function x3d2_cuda_process_spectral_110_y_pair_bw
 
@@ -348,8 +414,10 @@ module m_cuda_kernels_spectral
       div_u, du_n1, du_n2, waves, w_n1, w_n2, nz_h, nx, ny) &
       bind(c, name='x3d2_cuda_process_spectral_110_poisson')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      complex(dp), device, intent(in) :: waves(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) waves
+      complex(dp), intent(in) :: waves(*)
       integer(c_int), value :: du_n1, du_n2, w_n1, w_n2, nz_h, nx, ny
     end function x3d2_cuda_process_spectral_110_poisson
 
@@ -358,9 +426,12 @@ module m_cuda_kernels_spectral
       x_sp_st, ax, bx) &
       bind(c, name='x3d2_cuda_process_spectral_110_x_pair_fw_mirror')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      complex(dp), device, intent(in) :: mirror(*), plane(*)
-      real(dp), device, intent(in) :: ax(*), bx(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) mirror, plane
+      complex(dp), intent(in) :: mirror(*), plane(*)
+      !dir$ ignore_tkr (d) ax, bx
+      real(dp), intent(in) :: ax(*), bx(*)
       integer(c_int), value :: du_n1, du_n2, m_n1, m_n2, p_n1, nz_h, nx_l, &
                                ny, x_sp_st
     end function x3d2_cuda_process_spectral_110_x_pair_fw_mirror
@@ -370,9 +441,12 @@ module m_cuda_kernels_spectral
       x_sp_st, ax, bx) &
       bind(c, name='x3d2_cuda_process_spectral_110_x_pair_bw_mirror')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      complex(dp), device, intent(in) :: mirror(*), plane(*)
-      real(dp), device, intent(in) :: ax(*), bx(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) mirror, plane
+      complex(dp), intent(in) :: mirror(*), plane(*)
+      !dir$ ignore_tkr (d) ax, bx
+      real(dp), intent(in) :: ax(*), bx(*)
       integer(c_int), value :: du_n1, du_n2, m_n1, m_n2, p_n1, nz_h, nx_l, &
                                ny, x_sp_st
     end function x3d2_cuda_process_spectral_110_x_pair_bw_mirror
@@ -381,8 +455,10 @@ module m_cuda_kernels_spectral
       div_u, du_n1, du_n2, nz_h, nx, ny, az, bz) &
       bind(c, name='x3d2_cuda_process_spectral_110_z_bw')
       import :: c_int, dp
-      complex(dp), device, intent(inout) :: div_u(*)
-      real(dp), device, intent(in) :: az(*), bz(*)
+      !dir$ ignore_tkr (d) div_u
+      complex(dp), intent(inout) :: div_u(*)
+      !dir$ ignore_tkr (d) az, bz
+      real(dp), intent(in) :: az(*), bz(*)
       integer(c_int), value :: du_n1, du_n2, nz_h, nx, ny
     end function x3d2_cuda_process_spectral_110_z_bw
   end interface
