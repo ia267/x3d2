@@ -1,11 +1,11 @@
 module m_cuda_memcheck_device
   !! The CUDA device of x3d2-memcheck: the FFT plan probe and the memory
   !! readings.
-  use cudafor, only: cudaGetDeviceCount, cudaSetDevice, cudaMemGetInfo, &
-                     cuda_count_kind
+  use m_gpu_runtime, only: x3d2_gpu_device_count, x3d2_gpu_set_device, &
+                           x3d2_gpu_mem_info, x3d2_gpu_pci_bus_id
   use m_common, only: dp, i8
   use m_logger, only: abort_run
-  use iso_c_binding, only: c_int, c_long_long, c_ptr, c_char
+  use iso_c_binding, only: c_int, c_long_long, c_ptr, c_char, c_size_t
   use m_memory_estimate, only: predicted_fft_heap_bytes, round_up_bytes, &
                                fft_xtdesc_step_bytes
   use m_cuda_common, only: SZ
@@ -62,14 +62,6 @@ module m_cuda_memcheck_device
       integer(c_int), intent(inout) :: count
       type(nvml_proc_t), intent(out) :: infos(nvml_max_procs)
     end function nvmlDeviceGetComputeRunningProcesses_v3
-
-    !> The CUDA runtime call: cudafor has no Fortran binding for it.
-    integer(c_int) function cudaDeviceGetPCIBusId(busid, len, device) &
-      bind(C, name='cudaDeviceGetPCIBusId')
-      import :: c_int, c_char
-      character(kind=c_char), dimension(*), intent(out) :: busid
-      integer(c_int), value :: len, device
-    end function cudaDeviceGetPCIBusId
   end interface
 
   !> What one FFT probe returned. ok is false when the probe returned a
@@ -131,22 +123,22 @@ contains
     logical, intent(out) :: ok
     character(len=*), intent(out) :: msg
     integer :: ierr, ndevs
-    integer(kind=cuda_count_kind) :: free_b, total_b
+    integer(c_size_t) :: free_b, total_b
 
     ok = .false.
-    ierr = cudaGetDeviceCount(ndevs)
+    ierr = x3d2_gpu_device_count(ndevs)
     if (ierr /= 0 .or. ndevs < 1) then
       write (msg, '(a,i0,a,i0,a)') 'x3d2-memcheck: no usable CUDA device &
         &(cudaGetDeviceCount code ', ierr, ', devices ', ndevs, ')'
       return
     end if
-    ierr = cudaSetDevice(0)
+    ierr = x3d2_gpu_set_device(0)
     if (ierr /= 0) then
       write (msg, '(a,i0,a)') 'x3d2-memcheck: no usable CUDA device &
         &(cudaSetDevice failed, code ', ierr, ')'
       return
     end if
-    ierr = cudaMemGetInfo(free_b, total_b)
+    ierr = x3d2_gpu_mem_info(free_b, total_b)
     call check_status(ierr, 'cudaMemGetInfo (context size)')
     self%start_used_bytes = int(total_b, i8) - int(free_b, i8)
     self%start_free_bytes = int(free_b, i8)
@@ -162,9 +154,9 @@ contains
     class(cuda_memcheck_device_t), intent(in) :: self
     integer(i8), intent(out) :: total_bytes, free_bytes
     integer :: ierr
-    integer(kind=cuda_count_kind) :: free_b, total_b
+    integer(c_size_t) :: free_b, total_b
 
-    ierr = cudaMemGetInfo(free_b, total_b)
+    ierr = x3d2_gpu_mem_info(free_b, total_b)
     call check_status(ierr, 'cudaMemGetInfo')
     total_bytes = int(total_b, i8)
     free_bytes = int(free_b, i8)
@@ -395,7 +387,7 @@ contains
     ! The driver cleans NVML up at process exit, so there is no shutdown.
     if (nvmlInit_v2() /= 0) return
     ! Device 0 is the one init set.
-    if (cudaDeviceGetPCIBusId(busid, int(len(busid), c_int), 0_c_int) /= 0) &
+    if (x3d2_gpu_pci_bus_id(busid, int(len(busid), c_int), 0_c_int) /= 0) &
       return
     if (nvmlDeviceGetHandleByPciBusId_v2(busid, handle) /= 0) return
     if (nvmlDeviceGetComputeRunningProcesses_v3(handle, count, procs) /= 0) &
@@ -497,7 +489,7 @@ contains
 
     integer :: fft_n(3), fft_n_loc(2), bc_code, ierr
     integer(c_long_long) :: work(2)
-    integer(kind=cuda_count_kind) :: free_before, free_after, total_b
+    integer(c_size_t) :: free_before, free_after, total_b
     type(c_ptr) :: fft
     logical :: no_auto_alloc
 
@@ -516,20 +508,20 @@ contains
     no_auto_alloc = .false.
     if (present(query_only)) no_auto_alloc = query_only
 
-    ierr = cudaMemGetInfo(free_before, total_b)
+    ierr = x3d2_gpu_mem_info(free_before, total_b)
     call check_status(ierr, 'cudaMemGetInfo (before plans)')
     call foreign_note()
     call create_fft(fft, used_cufftmp, fft_n, ' (memcheck probe)', work, &
                     stat, no_auto_alloc)
     if (stat /= 0) return
-    ierr = cudaMemGetInfo(free_after, total_b)
+    ierr = x3d2_gpu_mem_info(free_after, total_b)
     call check_status(ierr, 'cudaMemGetInfo (after plans)')
     call foreign_note()
     worksize_bytes = int(work(1), i8) + int(work(2), i8)
     heap_bytes = int(free_before, i8) - int(free_after, i8)
 
     if (used_cufftmp .and. (.not. no_auto_alloc)) then
-      ierr = cudaMemGetInfo(free_before, total_b)
+      ierr = x3d2_gpu_mem_info(free_before, total_b)
       call check_status(ierr, 'cudaMemGetInfo (before xtdesc)')
       call foreign_note()
       ! The descriptor buffer only: the sizes are ignored on cuFFTMp
@@ -539,7 +531,7 @@ contains
         ierr = x3d2_fft_destroy(fft)
         return
       end if
-      ierr = cudaMemGetInfo(free_after, total_b)
+      ierr = x3d2_gpu_mem_info(free_after, total_b)
       call check_status(ierr, 'cudaMemGetInfo (after xtdesc)')
       call foreign_note()
       xtdesc_bytes = int(free_before, i8) - int(free_after, i8)

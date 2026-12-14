@@ -6,8 +6,9 @@ module m_cuda_errors
   !! A CUDA failure is local to the rank that sees it, while its partners
   !! carry on into MPI and would wait for it forever, so these always abort
   !! the job rather than stopping the one rank.
-  use cudafor, only: cudaSuccess, cudaGetErrorString
+  use iso_c_binding, only: c_char, c_int, c_null_char
 
+  use m_gpu_runtime, only: x3d2_gpu_error_string
   use m_logger, only: abort_run, str
 
   implicit none
@@ -18,13 +19,17 @@ module m_cuda_errors
 contains
 
   subroutine check_cuda(ierr, operation)
-    !! Abort the run if a CUDA runtime call did not return cudaSuccess.
+    !! Abort the run if a CUDA runtime call did not return cudaSuccess (0).
     integer, intent(in) :: ierr
     character(len=*), intent(in) :: operation
 
-    if (ierr == cudaSuccess) return
+    character(kind=c_char, len=256) :: msg
 
-    call abort_run(operation//' failed: '//trim(cudaGetErrorString(ierr)) &
+    if (ierr == 0) return
+
+    call x3d2_gpu_error_string(int(ierr, c_int), msg, int(len(msg), c_int))
+    call abort_run(operation//' failed: ' &
+                   //trim(msg(:index(msg, c_null_char) - 1)) &
                    //' (CUDA error code '//str(ierr)//')')
   end subroutine check_cuda
 

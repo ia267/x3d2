@@ -7,7 +7,7 @@ module m_cuda_dist_reduced
   !! already relies on a GPU-aware MPI. The system is then solved with one
   !! thread per line, with the factorisation made when the operator was set
   !! up. Nothing goes through the host.
-  use cudafor
+  use cudafor, only: dim3
   use m_mpi, only: MPI_STATUSES_IGNORE, MPI_Irecv, MPI_Isend, MPI_Waitall
 
   use m_common, only: dp, MPI_X3D2_DP
@@ -15,6 +15,7 @@ module m_cuda_dist_reduced
   use m_mesh_content, only: par_t
   use m_dist_reduced, only: direction_comm
   use m_cuda_errors, only: check_cuda
+  use m_gpu_runtime, only: x3d2_gpu_stream_sync
   use m_cuda_kernels_dist, only: x3d2_cuda_pack_reduced_rows, &
                                  x3d2_cuda_solve_reduced_lines
   use m_cuda_tdsops, only: cuda_tdsops_t
@@ -79,8 +80,8 @@ contains
                     'x3d2_cuda_pack_reduced_rows')
 
     ! The packing must be complete before MPI reads device memory
-    ierr = cudaStreamSynchronize(0)
-    call check_cuda(ierr, 'cudaStreamSynchronize in solve_reduced_exact_cuda')
+    call check_cuda(x3d2_gpu_stream_sync(), &
+                    'cudaStreamSynchronize in solve_reduced_exact_cuda')
 
     ! Slot k's rank's rows go to all_rows(2*nl*k + 1 : 2*nl*(k + 1))
     all_rows(2*nl*slot + 1:2*nl*(slot + 1)) = send_rows(1:2*nl)

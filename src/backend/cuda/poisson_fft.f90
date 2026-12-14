@@ -1,7 +1,6 @@
 module m_cuda_poisson_fft
   use iso_c_binding, only: c_loc, c_ptr, c_null_ptr, c_f_pointer, c_int, &
                            c_long_long
-  use cudafor
   use m_mpi, only: MPI_COMM_WORLD, MPI_COMPLEX, MPI_DOUBLE_COMPLEX, &
                    MPI_STATUS_IGNORE, MPI_Sendrecv, &
                    MPI_Alltoall
@@ -13,7 +12,7 @@ module m_cuda_poisson_fft
   use m_tdsops, only: dirps_t
 
   use m_cuda_allocator, only: cuda_field_t
-  use m_cuda_sendrecv, only: default_stream
+  use m_gpu_runtime, only: x3d2_gpu_stream_sync
   use m_cuda_kernels_spectral, only: &
     x3d2_cuda_memcpy3d, x3d2_cuda_memcpy3d_transpose, &
     x3d2_cuda_memcpy3d_transpose_back, x3d2_cuda_transpose_xyz_to_zxy, &
@@ -195,10 +194,8 @@ contains
 
     character(len=*), intent(in) :: context
 
-    integer :: ierr
-
-    ierr = cudaStreamSynchronize(default_stream)
-    call check_cuda(ierr, 'CUDA synchronisation before the '//context)
+    call check_cuda(x3d2_gpu_stream_sync(), &
+                    'CUDA synchronisation before the '//context)
 
   end subroutine sync_or_abort
 

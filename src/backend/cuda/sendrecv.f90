@@ -1,15 +1,13 @@
 module m_cuda_sendrecv
-  use cudafor
   use m_mpi, only: MPI_COMM_WORLD, MPI_STATUSES_IGNORE, MPI_Irecv, MPI_Isend, &
                    MPI_Waitall
 
   use m_common, only: dp, MPI_X3D2_DP
   use m_logger, only: check_mpi, abort_run
   use m_cuda_errors, only: check_cuda
+  use m_gpu_runtime, only: x3d2_gpu_stream_sync
 
   implicit none
-
-  integer(kind=cuda_stream_kind), parameter :: default_stream = 0
 
 contains
 
@@ -28,8 +26,8 @@ contains
       call copy_halo(f_recv_e, f_send_s, n_data)
     else
       ! Ensure the send buffers are ready before MPI touches device memory.
-      ierr = cudaStreamSynchronize(default_stream)
-      call check_cuda(ierr, 'cudaStreamSynchronize in sendrecv_fields')
+      call check_cuda(x3d2_gpu_stream_sync(), &
+                      'cudaStreamSynchronize in sendrecv_fields')
 
 #ifdef MPI
       call MPI_Isend(f_send_s, n_data, MPI_X3D2_DP, &
@@ -76,8 +74,8 @@ contains
       call copy_halo(f3_recv_e, f3_send_s, n_data)
     else
       ! Ensure the send buffers are ready before MPI touches device memory.
-      ierr = cudaStreamSynchronize(default_stream)
-      call check_cuda(ierr, 'cudaStreamSynchronize in sendrecv_3fields')
+      call check_cuda(x3d2_gpu_stream_sync(), &
+                      'cudaStreamSynchronize in sendrecv_3fields')
 
 #ifdef MPI
       call MPI_Isend(f1_send_s, n_data, MPI_X3D2_DP, &

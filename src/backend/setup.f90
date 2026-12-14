@@ -10,7 +10,7 @@ module m_backend_setup
   use m_mesh, only: mesh_t
 
 #ifdef CUDA
-  use cudafor
+  use m_gpu_runtime, only: x3d2_gpu_device_count, x3d2_gpu_set_device
   use m_cuda_allocator, only: cuda_allocator_t
   use m_cuda_backend, only: cuda_backend_t
   use m_cuda_common, only: SZ
@@ -120,13 +120,11 @@ contains
     integer, intent(in) :: nrank
 
 #ifdef CUDA
-    integer :: ierr, ndevs
+    integer :: ndevs
 
-    ierr = cudaGetDeviceCount(ndevs)
-    call check_cuda(ierr, 'cudaGetDeviceCount')
+    call check_cuda(x3d2_gpu_device_count(ndevs), 'cudaGetDeviceCount')
     if (ndevs < 1) call abort_run('select_device: no CUDA devices available')
-    ierr = cudaSetDevice(mod(nrank, ndevs))
-    call check_cuda(ierr, 'cudaSetDevice')
+    call check_cuda(x3d2_gpu_set_device(mod(nrank, ndevs)), 'cudaSetDevice')
 #elif defined(OMP_TGT)
     integer :: ndevs
 

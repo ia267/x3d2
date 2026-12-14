@@ -1,6 +1,6 @@
 module m_cuda_backend
   use iso_c_binding, only: c_ptr
-  use cudafor
+  use cudafor, only: c_devptr, dim3
   use m_mpi, only: MPI_COMM_WORLD, MPI_IN_PLACE, MPI_MAX, MPI_SUM, &
                    MPI_STATUSES_IGNORE, MPI_Allreduce, MPI_Irecv, MPI_Isend, &
                    MPI_Waitall
@@ -20,6 +20,8 @@ module m_cuda_backend
   use m_tdsops, only: dirps_t, tdsops_t
 
   use m_cuda_allocator, only: cuda_allocator_t, cuda_field_t
+  use m_gpu_runtime, only: x3d2_gpu_device_sync, x3d2_gpu_stream_sync, &
+                           x3d2_gpu_memory_bus
   use m_cuda_common, only: SZ, x3d2_cuda_sz, x3d2_cuda_real_bytes
   use m_cuda_exec_dist, only: exec_dist_transeq_3fused, exec_dist_tds_compact
   use m_cuda_poisson_fft, only: create_cuda_poisson_fft
@@ -587,10 +589,7 @@ contains
     implicit none
 
     class(cuda_backend_t) :: self
-    integer :: ierr
-
-    ierr = cudaDeviceSynchronize()
-    call check_cuda(ierr, 'cudaDeviceSynchronize')
+    call check_cuda(x3d2_gpu_device_sync(), 'cudaDeviceSynchronize')
 
   end subroutine sync_cuda
 
@@ -667,8 +666,8 @@ contains
     call check_cuda(ierr, "export_field_to_device: kernel launch")
 
     ! Complete the pack before a consumer on another stream reads it.
-    ierr = cudaStreamSynchronize(cudaforGetDefaultStream())
-    call check_cuda(ierr, "export_field_to_device: stream synchronisation")
+    call check_cuda(x3d2_gpu_stream_sync(), &
+                    "export_field_to_device: stream synchronisation")
 
     if (associated(f_c)) call self%allocator%release_block(f_c)
 
@@ -682,14 +681,7 @@ contains
     integer, intent(out) :: mem_clock_rt
     integer, intent(out) :: mem_bus_width
     logical, intent(out) :: available
-    integer :: ierr, devnum
-
-    ierr = cudaGetDevice(devnum)
-    ierr = cudaDeviceGetAttribute(mem_clock_rt, cudaDevAttrMemoryClockRate, &
-                                  devnum)
-    ierr = cudaDeviceGetAttribute(mem_bus_width, &
-                                  cudaDevAttrGlobalMemoryBusWidth, devnum)
-    available = .true.
+    available = x3d2_gpu_memory_bus(mem_clock_rt, mem_bus_width) == 0
 
   end subroutine get_device_bw_info_cuda
 

@@ -191,8 +191,8 @@ contains
     n_req = 0
 #ifdef MPI
     ! The band must be complete before MPI reads device memory
-    ierr = cudaDeviceSynchronize()
-    call check_cuda(ierr, 'cudaDeviceSynchronize in field_shift_blend_x_band')
+    call check_cuda(x3d2_gpu_device_sync(), &
+                    'cudaDeviceSynchronize in field_shift_blend_x_band')
     do k = 1, dims(3)
       kg = z_offset + k
       k_src = shifted_z_source(kg, nshift, nz)
@@ -224,8 +224,8 @@ contains
                     'field_shift_blend_x_band_cuda: blend')
 
     ! Keep the buffers alive until the blend has read them
-    ierr = cudaDeviceSynchronize()
-    call check_cuda(ierr, 'cudaDeviceSynchronize in field_shift_blend_x_band')
+    call check_cuda(x3d2_gpu_device_sync(), &
+                    'cudaDeviceSynchronize in field_shift_blend_x_band')
     deallocate (band_d, shifted_d, lambda_d)
   end subroutine field_shift_blend_x_band_cuda
 
