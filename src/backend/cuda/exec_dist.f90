@@ -31,13 +31,13 @@ contains
     implicit none
 
     ! du = d(u)
-    real(dp), device, dimension(:, :, :), intent(out) :: du
-    real(dp), device, dimension(:, :, :), intent(in) :: u, u_recv_s, u_recv_e
+    real(dp), dimension(:, :, :), intent(out) :: du
+    real(dp), dimension(:, :, :), intent(in) :: u, u_recv_s, u_recv_e
 
     ! The ones below are intent(out) just so that we can write data in them,
     ! not because we actually need the data they store later where this
     ! subroutine is called. We absolutely don't care the data they pass back
-    real(dp), device, dimension(:, :, :), intent(out) :: &
+    real(dp), dimension(:, :, :), intent(out) :: &
       du_send_s, du_send_e, du_recv_s, du_recv_e
 
     type(cuda_tdsops_t), intent(in) :: tdsops
@@ -95,15 +95,15 @@ contains
 
     ! r_du = -1/2*(v*d1(u) + d1(u*v)) + nu*d2(u)
     !> The result array, it is also used as temporary storage
-    real(dp), device, dimension(:, :, :), intent(out) :: r_du
-    real(dp), device, dimension(:, :, :), intent(in) :: u, u_recv_s, u_recv_e
-    real(dp), device, dimension(:, :, :), intent(in) :: v, v_recv_s, v_recv_e
+    real(dp), dimension(:, :, :), intent(out) :: r_du
+    real(dp), dimension(:, :, :), intent(in) :: u, u_recv_s, u_recv_e
+    real(dp), dimension(:, :, :), intent(in) :: v, v_recv_s, v_recv_e
 
     ! The ones below are intent(out) just so that we can write data in them,
     ! not because we actually need the data they store later where this
     ! subroutine is called. We absolutely don't care the data they pass back
-    real(dp), device, dimension(:, :, :), intent(out) :: dud, d2u
-    real(dp), device, dimension(:, :, :), intent(out) :: &
+    real(dp), dimension(:, :, :), intent(out) :: dud, d2u
+    real(dp), dimension(:, :, :), intent(out) :: &
       du_send_s, du_send_e, du_recv_s, du_recv_e, &
       dud_send_s, dud_send_e, dud_recv_s, dud_recv_e, &
       d2u_send_s, d2u_send_e, d2u_recv_s, d2u_recv_e
@@ -170,8 +170,8 @@ contains
     !! algorithm would be required (future work).
     implicit none
 
-    real(dp), device, dimension(:, :, :), intent(out) :: du
-    real(dp), device, dimension(:, :, :), intent(in) :: u, u_recv_s, u_recv_e
+    real(dp), dimension(:, :, :), intent(out) :: du
+    real(dp), dimension(:, :, :), intent(in) :: u, u_recv_s, u_recv_e
 
     type(cuda_tdsops_t), intent(in) :: tdsops
     type(dim3), intent(in) :: blocks, threads
@@ -194,8 +194,8 @@ contains
     !! Halos u_recv_s/e must be set to periodic-extension values by the caller.
     implicit none
 
-    real(dp), device, dimension(:, :, :), intent(out) :: du
-    real(dp), device, dimension(:, :, :), intent(in) :: u, u_recv_s, u_recv_e
+    real(dp), dimension(:, :, :), intent(out) :: du
+    real(dp), dimension(:, :, :), intent(in) :: u, u_recv_s, u_recv_e
 
     type(cuda_tdsops_t), intent(in) :: tdsops
     type(dim3), intent(in) :: blocks, threads

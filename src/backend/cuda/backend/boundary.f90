@@ -15,7 +15,7 @@ contains
     integer, optional, intent(in) :: bc_start, bc_end
     real(dp), optional, intent(in) :: flow_rate_diff
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d
     integer :: dims(3), dims_padded(3)
     integer :: bc_s, bc_e
     real(dp) :: flow_rate_diff_val
@@ -85,7 +85,7 @@ contains
     real(dp), intent(in) :: c
     integer, intent(in) :: plane
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d
     integer :: dims(3)
 
     if (f%dir /= DIR_X) &
@@ -114,8 +114,8 @@ contains
     class(field_t), intent(in) :: u, w
     integer, intent(in) :: sample_plane, stress_plane, component
     real(dp), intent(in) :: sample_weight, drag_coeff
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: stress_d, &
-                                                                 u_d, w_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: stress_d, &
+                                                         u_d, w_d
     integer :: dims(3), upper_plane
 
     if (stress%dir /= DIR_X .or. u%dir /= DIR_X .or. w%dir /= DIR_X) &
@@ -154,7 +154,7 @@ contains
     real(dp), intent(in) :: lambda(:)
     integer, intent(in) :: i_start, i_offset, nshift
     integer, intent(in) :: z_plane_rank(:)
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable :: band_d(:, :, :), shifted_d(:, :, :)
     real(dp), device, allocatable :: lambda_d(:)
     integer, allocatable :: requests(:)
@@ -245,7 +245,7 @@ contains
     integer, optional, intent(in) :: bc_start, bc_end
     real(dp), optional, intent(in) :: flow_rate_diff
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d, f_start_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d, f_start_d
     integer :: dims(3)
     integer :: bc_s, bc_e
     real(dp) :: flow_rate_diff_val
@@ -312,7 +312,7 @@ contains
     real(dp), dimension(:, :), optional, intent(in) :: data_end
     integer, intent(in) :: face
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable, dimension(:, :) :: p_start_d, p_end_d
     integer :: dims(3), apply_end
 
@@ -382,7 +382,7 @@ contains
     real(dp), intent(in) :: c
     logical, intent(in) :: at_end
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d
     integer :: dims(3), i_plane
 
     if (f%dir /= DIR_X) &
@@ -415,7 +415,7 @@ contains
     class(field_t), intent(in) :: g
     integer, intent(in) :: face, bc_start, bc_end
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d, g_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d, g_d
     integer :: dims(3)
     logical :: set_start, set_end
 

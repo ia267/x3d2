@@ -2,7 +2,7 @@ module m_cuda_kernels_elementwise
   !! Interfaces to the element-wise CUDA C++ kernels (elementwise.cu).
   !! Each launcher takes the dimension-2 extent of every array it indexes
   !! and the number of pencil groups, and returns the launch status.
-  use iso_c_binding, only: c_int
+  use iso_c_binding, only: c_int, c_long_long
 
   use m_common, only: dp
 
@@ -83,6 +83,16 @@ module m_cuda_kernels_elementwise
       !dir$ ignore_tkr (d) du, correct
       real(dp), intent(in) :: du(*), correct(*)
     end function x3d2_cuda_stretch_correct_add
+
+    integer(c_int) function x3d2_cuda_fill(a, n, c) &
+      bind(c, name='x3d2_cuda_fill')
+      !! Sets the n elements of a to c
+      import :: c_int, c_long_long, dp
+      !dir$ ignore_tkr (d) a
+      real(dp), intent(out) :: a(*)
+      integer(c_long_long), value :: n
+      real(dp), value :: c
+    end function x3d2_cuda_fill
   end interface
 
 end module m_cuda_kernels_elementwise

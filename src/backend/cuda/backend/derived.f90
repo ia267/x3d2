@@ -14,7 +14,7 @@ contains
     class(field_t), intent(in) :: dvdx, dvdy, dvdz
     class(field_t), intent(in) :: dwdx, dwdy, dwdz
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: &
+    real(dp), pointer, contiguous, dimension(:, :, :) :: &
       vort_d, dudy_d, dudz_d, dvdx_d, dvdz_d, dwdx_d, dwdy_d
 
     call resolve_field_t(vort_d, field_out)
@@ -44,7 +44,7 @@ contains
     class(field_t), intent(in) :: dvdx, dvdy, dvdz
     class(field_t), intent(in) :: dwdx, dwdy, dwdz
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: &
+    real(dp), pointer, contiguous, dimension(:, :, :) :: &
       qcrit_d, dudx_d, dudy_d, dudz_d, dvdx_d, dvdy_d, dvdz_d, dwdx_d, &
       dwdy_d, dwdz_d
 
@@ -81,7 +81,7 @@ contains
     class(field_t), intent(in) :: dvdx, dvdy, dvdz
     class(field_t), intent(in) :: dwdx, dwdy, dwdz
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: &
+    real(dp), pointer, contiguous, dimension(:, :, :) :: &
       nut_d, mixing_length_sq_d, dudx_d, dudy_d, dudz_d, &
       dvdx_d, dvdy_d, dvdz_d, dwdx_d, dwdy_d, dwdz_d
 
@@ -116,7 +116,7 @@ contains
     class(field_t), intent(in) :: nut, gradient_a, gradient_b
     real(dp), intent(in) :: scale_a, scale_b
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: &
+    real(dp), pointer, contiguous, dimension(:, :, :) :: &
       stress_d, nut_d, gradient_a_d, gradient_b_d
 
     call resolve_field_t(stress_d, stress)
@@ -134,12 +134,12 @@ contains
   subroutine check_same_shape(out, a, b, c, d, e, f, g, h, i, k)
     !! The derived kernels index every field with the extents of the
     !! output; abort if an input has another shape.
-    real(dp), device, intent(in) :: out(:, :, :), a(:, :, :), b(:, :, :), &
-                                    c(:, :, :)
-    real(dp), device, intent(in), optional :: d(:, :, :), e(:, :, :), &
-                                              f(:, :, :), g(:, :, :), &
-                                              h(:, :, :), i(:, :, :), &
-                                              k(:, :, :)
+    real(dp), intent(in) :: out(:, :, :), a(:, :, :), b(:, :, :), &
+                            c(:, :, :)
+    real(dp), intent(in), optional :: d(:, :, :), e(:, :, :), &
+                                      f(:, :, :), g(:, :, :), &
+                                      h(:, :, :), i(:, :, :), &
+                                      k(:, :, :)
 
     logical :: same
 

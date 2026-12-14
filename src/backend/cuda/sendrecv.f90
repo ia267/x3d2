@@ -1,11 +1,12 @@
 module m_cuda_sendrecv
+  use iso_c_binding, only: c_loc, c_size_t
   use m_mpi, only: MPI_COMM_WORLD, MPI_STATUSES_IGNORE, MPI_Irecv, MPI_Isend, &
                    MPI_Waitall
 
   use m_common, only: dp, MPI_X3D2_DP
   use m_logger, only: check_mpi, abort_run
   use m_cuda_errors, only: check_cuda
-  use m_gpu_runtime, only: x3d2_gpu_stream_sync
+  use m_gpu_runtime, only: x3d2_gpu_stream_sync, x3d2_gpu_memcpy_d2d
 
   implicit none
 
@@ -15,8 +16,8 @@ contains
                              n_data, nproc, prev, next)
     implicit none
 
-    real(dp), device, dimension(:, :, :), intent(out) :: f_recv_s, f_recv_e
-    real(dp), device, dimension(:, :, :), intent(in) :: f_send_s, f_send_e
+    real(dp), dimension(:, :, :), intent(out) :: f_recv_s, f_recv_e
+    real(dp), dimension(:, :, :), intent(in) :: f_send_s, f_send_e
     integer, intent(in) :: n_data, nproc, prev, next
 
     integer :: req(4), err(4), ierr, i, tag = 1234
@@ -57,9 +58,9 @@ contains
     )
     implicit none
 
-    real(dp), device, dimension(:, :, :), intent(out) :: &
+    real(dp), dimension(:, :, :), intent(out) :: &
       f1_recv_s, f1_recv_e, f2_recv_s, f2_recv_e, f3_recv_s, f3_recv_e
-    real(dp), device, dimension(:, :, :), intent(in) :: &
+    real(dp), dimension(:, :, :), intent(in) :: &
       f1_send_s, f1_send_e, f2_send_s, f2_send_e, f3_send_s, f3_send_e
     integer, intent(in) :: n_data, nproc, prev, next
 
@@ -123,15 +124,16 @@ contains
     !! groups, so a whole-array assignment would copy that maximum on every
     !! exchange (16 times the data in use on an elongated mesh).
     !!
-    !! The copy is a device array section assignment, which CUDA Fortran runs
-    !! on the device in the default stream like the kernels around it. The
-    !! dummies are plain assumed shape: declaring them contiguous made the
-    !! caller copy its arguments through a host temporary in a debug build,
-    !! touching device memory from the host.
+    !! The copy runs on the device in the default stream, like the kernels
+    !! around it. The dummies are plain assumed shape: declaring them
+    !! contiguous made the caller copy its arguments through a host
+    !! temporary in a debug build, touching device memory from the host. The
+    !! buffers are contiguous, so their first n_groups groups are the first
+    !! n_data elements.
     implicit none
 
-    real(dp), device, dimension(:, :, :), intent(inout) :: dst
-    real(dp), device, dimension(:, :, :), intent(in) :: src
+    real(dp), dimension(:, :, :), target, intent(inout) :: dst
+    real(dp), dimension(:, :, :), target, intent(in) :: src
     integer, intent(in) :: n_data
 
     integer :: n_groups
@@ -139,11 +141,17 @@ contains
     ! n_data is SZ*n_halo (or SZ for the 2x2 systems) per group
     n_groups = n_data/(size(src, 1)*size(src, 2))
     if (n_groups*size(src, 1)*size(src, 2) /= n_data .or. &
-        n_groups > size(src, 3) .or. n_groups > size(dst, 3)) then
+        n_groups > size(src, 3) .or. n_groups > size(dst, 3) .or. &
+        size(dst, 1)*size(dst, 2) /= size(src, 1)*size(src, 2)) then
       call abort_run('copy_halo: n_data does not match the halo buffer.')
     end if
+    if (.not. (is_contiguous(dst) .and. is_contiguous(src))) &
+      call abort_run('copy_halo: the halo buffers must be contiguous.')
 
-    dst(:, :, 1:n_groups) = src(:, :, 1:n_groups)
+    call check_cuda(x3d2_gpu_memcpy_d2d(c_loc(dst), c_loc(src), &
+                                        int(n_data, c_size_t) &
+                                        *int(storage_size(src)/8, c_size_t)), &
+                    'copy_halo')
 
   end subroutine copy_halo
 

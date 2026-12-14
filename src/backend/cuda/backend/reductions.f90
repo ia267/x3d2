@@ -11,7 +11,7 @@ contains
     class(cuda_backend_t) :: self
     class(field_t), intent(in) :: x, y
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: x_d, y_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: x_d, y_d
     real(dp), device, allocatable :: sum_d
     integer :: dims(3), dims_padded(3), n, n_i, n_i_pad, n_j, ierr
 
@@ -60,7 +60,7 @@ contains
     class(cuda_backend_t) :: self
     class(field_t), intent(in) :: a, b, c
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: a_d, b_d, c_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: a_d, b_d, c_d
     real(dp), device, allocatable, dimension(:, :) :: partial_d
     real(dp), allocatable, dimension(:, :) :: partial
     real(dp) :: local_sum
@@ -116,7 +116,7 @@ contains
     class(field_t), intent(in) :: f
     integer, optional, intent(in) :: enforced_data_loc
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable :: max_d, sum_d
     integer :: data_loc, dims(3), dims_padded(3), n, n_i, n_i_pad, n_j, ierr
 
@@ -177,7 +177,7 @@ contains
     integer, intent(in) :: i_slice
     integer, optional, intent(in) :: enforced_data_loc
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable :: max_d, sum_d
     integer :: data_loc, dims(3), dims_padded(3), n, n_i, n_i_pad, n_j
 
@@ -235,7 +235,7 @@ contains
     real(dp), intent(in) :: y_weights(:)
     real(dp), optional, intent(in) :: z_weights(:)
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable :: sum_d, w_d(:), wz_d(:)
     integer :: dims(3), dims_padded(3)
 
@@ -275,7 +275,7 @@ contains
     class(cuda_backend_t) :: self
     class(field_t), intent(in) :: f
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable :: integral_d
     integer :: dims(3), dims_padded(3), ierr
 
@@ -315,7 +315,7 @@ contains
     real(dp), intent(out) :: sums(:)
     class(field_t), intent(in) :: f
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d
     real(dp), device, allocatable :: partial_d(:, :), sums_d(:)
     integer :: dims(3)
 

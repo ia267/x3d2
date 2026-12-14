@@ -11,7 +11,7 @@ contains
     class(field_t), intent(inout) :: dst
     class(field_t), intent(in) :: src
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: dst_d, src_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: dst_d, src_d
 
     call resolve_field_t(dst_d, dst)
     call resolve_field_t(src_d, src)
@@ -31,7 +31,7 @@ contains
     real(dp), intent(in) :: b
     class(field_t), intent(inout) :: y
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: x_d, y_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: x_d, y_d
 
     call resolve_field_t(x_d, x)
     call resolve_field_t(y_d, y)
@@ -49,7 +49,7 @@ contains
     class(cuda_backend_t) :: self
     class(field_t), intent(inout) :: y
     class(field_t), intent(in) :: x
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: x_d, y_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: x_d, y_d
 
     call resolve_field_t(x_d, x)
     call resolve_field_t(y_d, y)
@@ -67,7 +67,7 @@ contains
     class(field_t), intent(in) :: f
     real(dp), intent(in) :: a
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d
 
     call resolve_field_t(f_d, f)
 
@@ -84,7 +84,7 @@ contains
     class(field_t), intent(in) :: f
     real(dp), intent(in) :: a
 
-    real(dp), device, pointer, contiguous, dimension(:, :, :) :: f_d
+    real(dp), pointer, contiguous, dimension(:, :, :) :: f_d
 
     call resolve_field_t(f_d, f)
 

@@ -1,6 +1,11 @@
 module m_cuda_allocator
+  use iso_c_binding, only: c_long_long
+
   use m_allocator, only: allocator_t
   use m_common, only: dp
+  use m_cuda_errors, only: check_cuda
+  use m_cuda_kernels_elementwise, only: x3d2_cuda_fill
+  use m_cuda_memory, only: gpu_allocate, gpu_deallocate
   use m_field, only: field_t
   use m_mesh, only: mesh_t
 
@@ -16,8 +21,10 @@ module m_cuda_allocator
   end interface cuda_allocator_t
 
   type, extends(field_t) :: cuda_field_t
-    real(dp), device, pointer, private :: p_data_d(:) => null()
-    real(dp), device, pointer, contiguous :: data_d(:, :, :)
+    !> The device storage of the block, from gpu_allocate, and its view in
+    !> the current shape. The host never touches the elements.
+    real(dp), pointer, contiguous, private :: p_data_d(:) => null()
+    real(dp), pointer, contiguous :: data_d(:, :, :) => null()
   contains
     procedure :: fill => fill_cuda
     procedure :: get_shape => get_shape_cuda
@@ -36,7 +43,7 @@ contains
     type(cuda_field_t), pointer, intent(in) :: next
     type(cuda_field_t) :: f
 
-    allocate (f%p_data_d(ngrid))
+    call gpu_allocate(f%p_data_d, [ngrid], 'a field block')
     f%refcount = 0
     f%next => next
     f%id = id
@@ -48,7 +55,9 @@ contains
     class(cuda_field_t) :: self
     real(dp), intent(in) :: c
 
-    self%p_data_d = c
+    call check_cuda(x3d2_cuda_fill(self%p_data_d, &
+                                   size(self%p_data_d, kind=c_long_long), c), &
+                    'x3d2_cuda_fill')
 
   end subroutine fill_cuda
 
@@ -59,7 +68,7 @@ contains
 
     class(cuda_field_t) :: self
 
-    if (associated(self%p_data_d)) deallocate (self%p_data_d)
+    call gpu_deallocate(self%p_data_d)
     nullify (self%data_d)
     call self%field_t%free_data()
 

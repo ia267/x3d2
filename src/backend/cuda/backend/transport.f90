@@ -65,7 +65,7 @@ contains
 
     integer :: n_groups
     type(cuda_tdsops_t), pointer :: der1st, der1st_sym, der2nd, der2nd_sym
-    real(dp), device, pointer, dimension(:, :, :) :: u_dev, spec_dev, dspec_dev
+    real(dp), pointer, dimension(:, :, :) :: u_dev, spec_dev, dspec_dev
 
     call resolve_field_t(u_dev, uvw)
     call resolve_field_t(spec_dev, spec)
@@ -131,8 +131,8 @@ contains
     type(dirps_t), intent(in) :: dirps
     type(dim3), intent(in) :: blocks, threads
 
-    real(dp), device, pointer, dimension(:, :, :) :: u_dev, v_dev, w_dev, &
-                                                     du_dev, dv_dev, dw_dev
+    real(dp), pointer, dimension(:, :, :) :: u_dev, v_dev, w_dev, &
+                                             du_dev, dv_dev, dw_dev
 
     type(cuda_tdsops_t), pointer :: der1st, der1st_sym, der2nd, der2nd_sym
 
@@ -183,7 +183,7 @@ contains
 
   subroutine transeq_halo_exchange(self, u_dev, v_dev, w_dev, dir)
     class(cuda_backend_t) :: self
-    real(dp), device, dimension(:, :, :), intent(in) :: u_dev, v_dev, w_dev
+    real(dp), dimension(:, :, :), intent(in) :: u_dev, v_dev, w_dev
     integer, intent(in) :: dir
     integer :: n, nproc_dir, pprev, pnext
     integer :: n_groups
@@ -221,10 +221,10 @@ contains
     !! rhs_x^u = -0.5*(conv*du/dx + d(u*conv)/dx) + nu*d2u/dx2
     class(cuda_backend_t) :: self
     !> The result field, it is also used as temporary storage
-    real(dp), device, dimension(:, :, :), intent(out) :: rhs_du_dev
-    real(dp), device, dimension(:, :, :), intent(in) :: u_dev, conv_dev
+    real(dp), dimension(:, :, :), intent(out) :: rhs_du_dev
+    real(dp), dimension(:, :, :), intent(in) :: u_dev, conv_dev
     real(dp), intent(in) :: nu
-    real(dp), device, dimension(:, :, :), intent(in) :: &
+    real(dp), dimension(:, :, :), intent(in) :: &
       u_recv_s_dev, u_recv_e_dev, &
       conv_recv_s_dev, conv_recv_e_dev
     class(cuda_tdsops_t), intent(in) :: tdsops_du, tdsops_dud, tdsops_d2u
@@ -233,7 +233,7 @@ contains
 
     class(field_t), pointer :: dud, d2u
 
-    real(dp), device, pointer, dimension(:, :, :) :: dud_dev, d2u_dev
+    real(dp), pointer, dimension(:, :, :) :: dud_dev, d2u_dev
 
     ! Get some fields for storing the intermediate results
     dud => self%allocator%get_block(dir)
@@ -280,9 +280,9 @@ contains
   module subroutine copy_into_buffers(u_send_s_dev, u_send_e_dev, u_dev, n)
     implicit none
 
-    real(dp), device, dimension(:, :, :), intent(out) :: u_send_s_dev, &
-                                                         u_send_e_dev
-    real(dp), device, dimension(:, :, :), intent(in) :: u_dev
+    real(dp), dimension(:, :, :), intent(out) :: u_send_s_dev, &
+                                                 u_send_e_dev
+    real(dp), dimension(:, :, :), intent(in) :: u_dev
     integer, intent(in) :: n
 
     integer, parameter :: n_halo = 4
