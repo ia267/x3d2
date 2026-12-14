@@ -60,7 +60,8 @@ module m_io_backend
                     adios2_type_integer8, adios2_type_real
 #ifdef X3D2_ADIOS2_CUDA
   use adios2, only: adios2_set_memory_space, adios2_memory_space_gpu
-  use cudafor, only: c_devloc, c_devptr
+  use m_gpu_runtime, only: x3d2_gpu_malloc, x3d2_gpu_free
+  use m_cuda_errors, only: check_cuda
 #endif
   use iso_fortran_env, only: real64
   use m_mpi, only: MPI_COMM_NULL, MPI_Initialized, MPI_Comm_rank, &
@@ -72,8 +73,8 @@ module m_io_backend
   use m_base_backend, only: base_backend_t
   use m_io_base, only: io_reader_t, io_writer_t, io_file_t, &
                        io_mode_read, io_mode_write, io_mode_append
-  use iso_c_binding, only: c_double, c_int, c_int8_t, c_int64_t, c_char, &
-                           c_null_char, c_ptr, c_loc
+  use iso_c_binding, only: c_double, c_int, c_int64_t, c_char, &
+                           c_null_char, c_ptr, c_loc, c_null_ptr, c_size_t
   use m_logger, only: log_info, abort_run, str
 
   implicit none
@@ -167,8 +168,10 @@ module m_io_backend
     integer :: bench_step_counter = 0
     integer :: bench_measured_steps = 0
 #ifdef X3D2_ADIOS2_CUDA
-    !> Packed field handed to ADIOS2; grown to the largest field written
-    integer(c_int8_t), device, allocatable :: device_staging(:)
+    !> Device buffer of the packed field handed to ADIOS2, of
+    !> device_staging_bytes; grown to the largest field written
+    type(c_ptr) :: device_staging = c_null_ptr
+    integer(i8) :: device_staging_bytes = 0_i8
 #endif
     real(c_double) :: bench_step_put_time_local = 0.0_c_double
     real(c_double) :: bench_step_put_bytes_local = 0.0_c_double
@@ -1347,7 +1350,7 @@ contains
       self%nvtx_step_range_active = .false.
     end if
 #ifdef X3D2_ADIOS2_CUDA
-    if (allocated(self%device_staging)) deallocate (self%device_staging)
+    call free_device_staging(self)
 #endif
   end subroutine file_close_adios2
 
@@ -1522,7 +1525,6 @@ contains
 
     type(adios2_variable) :: var
     type(c_ptr) :: staging
-    type(c_devptr) :: devptr
     integer :: ierr, vartype
     integer(i8) :: element_bytes, nbytes
     logical :: output_sp, convert_to_sp
@@ -1552,14 +1554,14 @@ contains
     call self%handle_error(ierr, "Error setting GPU memory space")
 
     nbytes = product(count_dims)*element_bytes
-    if (allocated(file_handle%device_staging)) then
-      if (size(file_handle%device_staging, kind=i8) < nbytes) &
-        deallocate (file_handle%device_staging)
+    if (file_handle%device_staging_bytes < nbytes) then
+      call free_device_staging(file_handle)
+      call check_cuda(x3d2_gpu_malloc(file_handle%device_staging, &
+                                      int(nbytes, c_size_t)), &
+                      'ADIOS2 device staging allocation')
+      file_handle%device_staging_bytes = nbytes
     end if
-    if (.not. allocated(file_handle%device_staging)) &
-      allocate (file_handle%device_staging(nbytes))
-    devptr = c_devloc(file_handle%device_staging)
-    staging = devptr%cptr
+    staging = file_handle%device_staging
 
     call nvtx_push("ADIOS2_DevicePack")
     call backend%export_field_to_device(staging, field, int(count_dims), &
@@ -1578,6 +1580,17 @@ contains
     end if
     call self%handle_error(ierr, "Error in GPU-aware ADIOS2 put")
   end subroutine write_device_field_adios2
+
+  subroutine free_device_staging(file_handle)
+    !! Frees the device staging buffer of an open file, if it has one
+    type(io_adios2_file_t), intent(inout) :: file_handle
+
+    if (file_handle%device_staging_bytes == 0_i8) return
+    call check_cuda(x3d2_gpu_free(file_handle%device_staging), &
+                    'ADIOS2 device staging free')
+    file_handle%device_staging = c_null_ptr
+    file_handle%device_staging_bytes = 0_i8
+  end subroutine free_device_staging
 
 #endif
 
